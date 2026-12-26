@@ -101,8 +101,7 @@ impl Bus {
             0xC_0000..=0xC_7FFF => self.vgarom[(a - 0xC_0000) as usize],
             0xE_0000..=0xF_FFFF => self.sysrom[(a - 0xE_0000) as usize],
             0xFFFE_0000..=0xFFFF_FFFF => self.sysrom[(a - 0xFFFE_0000) as usize],
-            _ if (LFB_BASE..LFB_BASE + 0x40_0000).contains(&a) => self.dev.vga.lfb_read(a - LFB_BASE),
-            _ => 0xFF,
+            _ => self.video(a).map_or(0xFF, |off| self.dev.vga.lfb_read(off, 1) as u8),
         }
     }
 
@@ -126,9 +125,19 @@ impl Bus {
     fn write_slow(&mut self, a: u32, v: u8) {
         match a {
             0xA_0000..=0xB_FFFF => self.dev.vga.mem_write(a, v),
-            _ if (LFB_BASE..LFB_BASE + 0x40_0000).contains(&a) => self.dev.vga.lfb_write(a - LFB_BASE, v),
-            _ => {}
+            _ => {
+                if let Some(off) = self.video(a) {
+                    self.dev.vga.lfb_write(off, 1, v as u32);
+                }
+            }
         }
+    }
+
+    /// Offset in the 64 MB window of the video card.
+    #[inline]
+    fn video(&self, a: u32) -> Option<u32> {
+        let off = a.wrapping_sub(self.dev.vga.lfb_base);
+        (!self.flat && off < 0x400_0000).then_some(off)
     }
 
     #[inline]
@@ -137,6 +146,11 @@ impl Bus {
         if (a & 0xFFF) <= 0xFFE && (i < 0xA_0000 || (self.flat || i >= 0x10_0000) && i + 1 < self.ram.len()) {
             return u16::from_le_bytes([self.ram[i], self.ram[i + 1]]);
         }
+        if a & 1 == 0
+            && let Some(off) = self.video(a)
+        {
+            return self.dev.vga.lfb_read(off, 2) as u16;
+        }
         self.read_phys8(a) as u16 | (self.read_phys8(a.wrapping_add(1)) as u16) << 8
     }
     #[inline]
@@ -144,6 +158,11 @@ impl Bus {
         let i = a as usize;
         if (a & 0xFFF) <= 0xFFC && (i + 3 < 0xA_0000 || (self.flat || i >= 0x10_0000) && i + 3 < self.ram.len()) {
             return u32::from_le_bytes([self.ram[i], self.ram[i + 1], self.ram[i + 2], self.ram[i + 3]]);
+        }
+        if a & 3 == 0
+            && let Some(off) = self.video(a)
+        {
+            return self.dev.vga.lfb_read(off, 4);
         }
         self.read_phys16(a) as u32 | (self.read_phys16(a.wrapping_add(2)) as u32) << 16
     }
@@ -154,6 +173,11 @@ impl Bus {
             self.ram[i..i + 2].copy_from_slice(&v.to_le_bytes());
             return;
         }
+        if a & 1 == 0
+            && let Some(off) = self.video(a)
+        {
+            return self.dev.vga.lfb_write(off, 2, v as u32);
+        }
         self.write_phys8(a, v as u8);
         self.write_phys8(a.wrapping_add(1), (v >> 8) as u8);
     }
@@ -163,6 +187,11 @@ impl Bus {
         if (a & 0xFFF) <= 0xFFC && (i + 3 < 0xA_0000 || (self.flat || i >= 0x10_0000) && i + 3 < self.ram.len()) {
             self.ram[i..i + 4].copy_from_slice(&v.to_le_bytes());
             return;
+        }
+        if a & 3 == 0
+            && let Some(off) = self.video(a)
+        {
+            return self.dev.vga.lfb_write(off, 4, v);
         }
         self.write_phys16(a, v as u16);
         self.write_phys16(a.wrapping_add(2), (v >> 16) as u16);

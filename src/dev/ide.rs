@@ -2,8 +2,8 @@
 //!
 //! The primary channel (1F0h-1F7h, 3F6h, IRQ 14) holds the hard disk C: as
 //! master and the host folder drive as slave. The secondary channel
-//! (170h-177h, 376h, IRQ 15) holds the ATAPI CD-ROM as master. Transfers are
-//! PIO only, as on an ISA controller of the time. Timing (seek, transfer,
+//! (170h-177h, 376h, IRQ 15) holds the ATAPI CD-ROM as master. Data moves by
+//! PIO or through the bus-master registers of the PIIX4. Timing (seek, transfer,
 //! spin-up) runs on emulated time; "authentic speed" uses period-correct
 //! figures, otherwise operations finish after a few microseconds.
 
@@ -131,6 +131,8 @@ pub struct Drive {
     /// set while the drive is doing something (HDD/CD LED)
     pub activity: bool,
     pub seeks: u32,
+    /// transfer mode chosen with SET FEATURES (20h + multiword, 40h + Ultra)
+    dma_mode: u8,
 }
 
 impl Drive {
@@ -181,11 +183,22 @@ impl Drive {
             read_flags: 0,
             activity: false,
             seeks: 0,
+            dma_mode: 0x22,
         };
         if matches!(d.kind, DevKind::Atapi(_)) {
             d.status = 0;
         }
         d
+    }
+
+    /// Transfer capabilities for IDENTIFY: multiword DMA 0-2, Ultra DMA 0-2
+    /// and the mode in use.
+    fn identify_dma(&self, id: &mut [u16; 256]) {
+        let (group, mode) = (self.dma_mode >> 5, self.dma_mode & 7);
+        id[49] |= 0x0100;
+        id[53] |= 0x0004;
+        id[63] = 0x07 | if group == 1 { 0x100 << mode } else { 0 };
+        id[88] = 0x07 | if group == 2 { 0x100 << mode } else { 0 };
     }
 
     pub fn is_atapi(&self) -> bool {
@@ -283,17 +296,65 @@ pub struct Channel {
     /// driver which sector INT 13h read; the drive ignores it
     /// (until this time, in ns)
     pub fake_cmd: Option<u64>,
+    /// the current command moves its data by bus-master DMA
+    dma: bool,
+    bm: BusMaster,
+}
+
+/// Bus-master registers of one channel, and the position in the table of
+/// physical region descriptors.
+#[derive(Default)]
+struct BusMaster {
+    command: u8,
+    status: u8,
+    table: u32,
+    next: u32,
+    addr: u32,
+    left: u32,
+    last: bool,
+}
+
+const BM_START: u8 = 0x01;
+/// direction: from the drive to memory
+const BM_TO_MEMORY: u8 = 0x08;
+const BM_ACTIVE: u8 = 0x01;
+const BM_ERROR: u8 = 0x02;
+const BM_IRQ: u8 = 0x04;
+
+impl BusMaster {
+    /// Fetch the next descriptor when the current region is used up.
+    fn region(&mut self, ram: &[u8]) -> bool {
+        if self.left > 0 {
+            return true;
+        }
+        if self.last {
+            self.status &= !BM_ACTIVE;
+            return false;
+        }
+        let a = self.next as usize;
+        let Some(d) = ram.get(a..a + 8) else {
+            self.status = self.status & !BM_ACTIVE | BM_ERROR;
+            return false;
+        };
+        self.addr = u32::from_le_bytes([d[0], d[1], d[2], d[3]]) & !1;
+        self.left = (u16::from_le_bytes([d[4], d[5]]) as u32 & 0xFFFE).wrapping_sub(1) % 0x1_0000 + 1;
+        self.last = d[7] & 0x80 != 0;
+        self.next = self.next.wrapping_add(8);
+        true
+    }
 }
 
 impl Channel {
     pub fn new() -> Channel {
-        Channel { drives: [None, None], sel: 0, feature: 0, count: 1, sector: 1, cyl: 0, head: 0, hob: [0; 4], devctl: 0, irq: false, now: 0, authentic: false, trace: std::env::var_os("PCMMX_TRACE_ATAPI").is_some(), disk_written: false, fake_cmd: None }
+        Channel { drives: [None, None], sel: 0, feature: 0, count: 1, sector: 1, cyl: 0, head: 0, hob: [0; 4], devctl: 0, irq: false, now: 0, authentic: false, trace: std::env::var_os("PCMMX_TRACE_ATAPI").is_some(), disk_written: false, fake_cmd: None, dma: false, bm: BusMaster::default() }
     }
 
     pub fn reset(&mut self) {
         self.devctl = 0;
         self.sel = 0;
         self.irq = false;
+        self.dma = false;
+        self.bm = BusMaster::default();
         for i in 0..2 {
             self.reset_drive(i);
         }
@@ -331,8 +392,81 @@ impl Channel {
     }
 
     fn raise(&mut self) {
+        if self.dma {
+            // one interrupt, at the end of the command
+            if self.drives[self.sel].as_ref().is_some_and(|d| d.status & ST_DRQ != 0) {
+                return;
+            }
+            self.dma = false;
+        }
         if self.devctl & 2 == 0 {
             self.irq = true;
+            self.bm.status |= BM_IRQ;
+        }
+    }
+
+    // ------------------------------------------------------------ bus master
+    pub fn bus_master_read(&self, reg: u16) -> u8 {
+        match reg {
+            0 => self.bm.command,
+            2 => self.bm.status,
+            4..=7 => (self.bm.table >> ((reg - 4) * 8)) as u8,
+            _ => 0,
+        }
+    }
+
+    pub fn bus_master_write(&mut self, reg: u16, v: u8) {
+        let bm = &mut self.bm;
+        match reg {
+            0 => {
+                if v & BM_START != 0 && bm.command & BM_START == 0 {
+                    bm.next = bm.table;
+                    bm.left = 0;
+                    bm.last = false;
+                    bm.status |= BM_ACTIVE;
+                } else if v & BM_START == 0 {
+                    bm.status &= !BM_ACTIVE;
+                }
+                bm.command = v & (BM_START | BM_TO_MEMORY);
+            }
+            2 => bm.status = bm.status & BM_ACTIVE | v & 0x60 | bm.status & !v & (BM_IRQ | BM_ERROR),
+            4..=7 => {
+                let sh = (reg - 4) * 8;
+                bm.table = (bm.table & !(0xFF << sh) | (v as u32) << sh) & !3;
+            }
+            _ => {}
+        }
+    }
+
+    /// Move the data that the drive has ready, or can take, between its
+    /// buffer and memory.
+    pub fn bus_master_run(&mut self, ram: &mut [u8]) {
+        while self.dma && self.bm.status & BM_ACTIVE != 0 {
+            let Some(d) = self.drives[self.sel].as_mut() else { return };
+            if d.status & ST_DRQ == 0 || d.phase == Phase::Packet || !self.bm.region(ram) {
+                return;
+            }
+            let n = (d.end - d.pos).min(self.bm.left as usize);
+            let a = self.bm.addr as usize;
+            let to_memory = self.bm.command & BM_TO_MEMORY != 0;
+            if let Some(m) = ram.get_mut(a..a + n) {
+                if to_memory {
+                    m.copy_from_slice(&d.buf[d.pos..d.pos + n]);
+                } else {
+                    d.buf[d.pos..d.pos + n].copy_from_slice(m);
+                }
+            }
+            d.pos += n;
+            self.bm.addr += n as u32;
+            self.bm.left -= n as u32;
+            if self.bm.left == 0 && self.bm.last {
+                self.bm.status &= !BM_ACTIVE;
+            }
+            let d = self.drives[self.sel].as_mut().unwrap();
+            if d.pos >= d.end {
+                d.drq_left = 0;
+                if to_memory { self.read_block_done() } else { self.write_block_done() }
+            }
         }
     }
 
@@ -505,6 +639,7 @@ impl Channel {
         if self.trace {
             eprintln!("ide: drive {} command {cmd:02X}", self.sel);
         }
+        self.dma = false;
         let atapi = self.drives[self.sel].as_ref().is_some_and(|d| d.is_atapi());
         if atapi {
             return self.atapi_command(cmd);
@@ -526,8 +661,8 @@ impl Channel {
                 d.status = ST_BSY;
                 d.busy_until = now + 20 * US;
             }
-            0x20 | 0x21 | 0x24 | 0xC4 | 0x29 | 0x30 | 0x31 | 0x34 | 0xC5 | 0x39 | 0x40 | 0x41 | 0x42 => {
-                let ext = matches!(cmd, 0x24 | 0x29 | 0x34 | 0x39 | 0x42);
+            0x20 | 0x21 | 0x24 | 0xC4 | 0x29 | 0x30 | 0x31 | 0x34 | 0xC5 | 0x39 | 0x40 | 0x41 | 0x42 | 0xC8 | 0xC9 | 0xCA | 0xCB | 0x25 | 0x35 => {
+                let ext = matches!(cmd, 0x24 | 0x25 | 0x29 | 0x34 | 0x35 | 0x39 | 0x42);
                 let lba = if ext {
                     (self.hob[1] as u32) << 24 | (self.cyl as u32) << 8 | self.sector as u32
                 } else {
@@ -556,16 +691,21 @@ impl Channel {
                     let dist = (lba as i64 - a.last_lba as i64).unsigned_abs();
                     delay_auth = if dist < 64 { 200 * US } else { 2 * MS + dist * 18 * MS / total.max(1) as u64 };
                     a.last_lba = lba + count;
-                    d.block = if matches!(cmd, 0xC4 | 0x29 | 0xC5 | 0x39) { mult } else { 1 };
+                    d.block = match cmd {
+                        0xC4 | 0x29 | 0xC5 | 0x39 => mult,
+                        0xC8..=0xCB | 0x25 | 0x35 => 128,
+                        _ => 1,
+                    };
                     d.lba = lba;
                     d.remaining = count;
                     d.activity = true;
                     d.seeks += (dist >= 64) as u32;
                 }
                 let dl = self.delay(delay_auth);
+                self.dma = matches!(cmd, 0xC8..=0xCB | 0x25 | 0x35);
                 let d = self.drives[self.sel].as_mut().unwrap();
                 match cmd {
-                    0x30 | 0x31 | 0x34 | 0xC5 | 0x39 => {
+                    0x30 | 0x31 | 0x34 | 0xC5 | 0x39 | 0xCA | 0xCB | 0x35 => {
                         let n = d.block.min(d.remaining) as usize;
                         d.pos = 0;
                         d.end = n * 512;
@@ -620,7 +760,8 @@ impl Channel {
                 self.signature(atapi0);
                 self.complete_now();
             }
-            0xEF | 0xE0..=0xE3 | 0xE5 | 0xE6 | 0xE7 | 0xEA | 0x94..=0x99 | 0x08 | 0xDA | 0xDE | 0xDF => {
+            0xEF => self.set_features(),
+            0xE0..=0xE3 | 0xE5 | 0xE6 | 0xE7 | 0xEA | 0x94..=0x99 | 0x08 | 0xDA | 0xDE | 0xDF => {
                 if cmd == 0xE5 || cmd == 0x98 {
                     self.count = 0xFF;
                 }
@@ -645,6 +786,20 @@ impl Channel {
             d.phase = Phase::Idle;
         }
         self.raise();
+    }
+
+    fn set_features(&mut self) {
+        let (feature, count) = (self.feature, self.count);
+        if let Some(d) = self.cur() {
+            if feature == 3 && count >= 0x20 {
+                d.dma_mode = count;
+            }
+            let atapi = d.is_atapi();
+            self.complete_now();
+            if atapi && let Some(d) = self.cur() {
+                d.status = ST_DRDY;
+            }
+        }
     }
 
     fn complete_now(&mut self) {
@@ -691,6 +846,7 @@ impl Channel {
         id[67] = 120;
         id[68] = 120;
         id[80] = 0x001E;
+        self.cur().unwrap().identify_dma(&mut id);
         id
     }
 
@@ -712,6 +868,9 @@ impl Channel {
                     d.status = ST_DRDY | ST_DSC;
                     d.phase = Phase::Idle;
                     d.activity = false;
+                    if self.dma {
+                        self.raise();
+                    }
                 }
                 self.set_address(last);
             }
@@ -884,7 +1043,9 @@ impl Channel {
         let now = self.now;
         match cmd {
             0xA0 => {
-                let limit = self.cyl as usize;
+                self.dma = self.feature & 1 != 0;
+                // with DMA the byte count registers mean nothing
+                let limit = if self.dma { 0 } else { self.cyl as usize };
                 let d = self.cur().unwrap();
                 d.byte_limit = if limit == 0 || limit == 0xFFFF { 0xFFFE } else { limit & !1 };
                 if d.byte_limit == 0 {
@@ -898,8 +1059,9 @@ impl Channel {
                 self.count = 1; // CoD
             }
             0xA1 => {
-                let id = Self::identify_atapi();
+                let mut id = Self::identify_atapi();
                 let d = self.cur().unwrap();
+                d.identify_dma(&mut id);
                 for (i, w) in id.iter().enumerate() {
                     d.buf[i * 2..i * 2 + 2].copy_from_slice(&w.to_le_bytes());
                 }
@@ -926,7 +1088,8 @@ impl Channel {
                 }
                 self.raise();
             }
-            0xEF | 0xE5 | 0xE0..=0xE3 | 0x94..=0x99 | 0xE6 | 0xE7 => {
+            0xEF => self.set_features(),
+            0xE5 | 0xE0..=0xE3 | 0x94..=0x99 | 0xE6 | 0xE7 => {
                 if let Some(d) = self.cur() {
                     d.status = ST_DRDY;
                     d.phase = Phase::Idle;

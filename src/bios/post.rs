@@ -195,12 +195,12 @@ fn header(b: &mut Bios, c: &Cpu, bus: &mut Bus) {
     for (i, l) in logo.iter().enumerate() {
         text(b, c, bus, i as u32, 60, l, 0x0B);
     }
-    text(b, c, bus, 0, 1, "PC-MMX BIOS v1.07 (C) 1995", HI);
+    text(b, c, bus, 0, 1, "PC-MMX BIOS v2.00 (C) 1997", HI);
     text(b, c, bus, 1, 1, "PC-MMX Project. All rights reserved.", ATTR);
-    text(b, c, bus, 3, 1, "PC-MMX 486 PCI/ISA System BIOS", ATTR);
-    text(b, c, bus, 5, 1, "AMD-X5-133 CPU at 133 MHz", ATTR);
+    text(b, c, bus, 3, 1, "PC-MMX Pentium PCI/ISA System BIOS", ATTR);
+    text(b, c, bus, 5, 1, "PENTIUM-MMX CPU at 200MHz", ATTR);
     text(b, c, bus, 24, 0, "Press DEL to enter SETUP", ATTR);
-    text(b, c, bus, 24, 52, "12/15/95-486PCI-PCMMX-107", ATTR);
+    text(b, c, bus, 24, 52, "06/12/97-430TX-PCMMX-200", ATTR);
 }
 
 fn mem_line(b: &mut Bios, c: &Cpu, bus: &mut Bus, kb: u32, ok: bool) {
@@ -241,17 +241,17 @@ fn summary(b: &mut Bios, c: &Cpu, bus: &mut Bus) {
     let ss = drive_desc(bus, 1, 1);
     let lines = [
         "╔═════════════════════════════════════════════════════════════════════════════╗".to_string(),
-        "║                   PC-MMX System Configuration  (C) 1995                    ║".to_string(),
+        "║                   PC-MMX System Configuration  (C) 1997                    ║".to_string(),
         "╠══════════════════════════════════════╤══════════════════════════════════════╣".to_string(),
-        format!("║ CPU Type        : {:<19}│ Base Memory      : {:<18}║", "AMD-X5-133", "640K"),
+        format!("║ CPU Type        : {:<19}│ Base Memory      : {:<18}║", "Pentium MMX", "640K"),
         format!("║ Co-Processor    : {:<19}│ Extended Memory  : {:<18}║", "Installed", format!("{}K", bus.ext_kb())),
-        format!("║ CPU Clock       : {:<19}│ Cache Memory     : {:<18}║", "133MHz", "16K WB internal"),
+        format!("║ CPU Clock       : {:<19}│ Cache Memory     : {:<18}║", "200MHz", "512K"),
         "╟──────────────────────────────────────┼──────────────────────────────────────╢".to_string(),
         format!("║ Diskette A:     : {:<19}│ Display Type     : {:<18}║", fl, "PCI SVGA, 4MB"),
         format!("║ Pri. Master Disk: {:<19}│ Serial Port(s)   : {:<18}║", pm, "3F8 2F8"),
         format!("║ Pri. Slave  Disk: {:<19}│ Parallel Port(s) : {:<18}║", ps, "378"),
         format!("║ Sec. Master Disk: {:<19}│ Sound            : {:<18}║", sm, "SB16 A220 I5 D1"),
-        format!("║ Sec. Slave  Disk: {:<19}│ Network          : {:<18}║", ss, "NE2000 300 I10"),
+        format!("║ Sec. Slave  Disk: {:<19}│ Network          : {:<18}║", ss, "NE2000 PCI I10"),
         "╚══════════════════════════════════════╧══════════════════════════════════════╝".to_string(),
     ];
     for (i, l) in lines.iter().enumerate() {
@@ -261,14 +261,17 @@ fn summary(b: &mut Bios, c: &Cpu, bus: &mut Bus) {
     text(b, c, bus, 16, 0, "Bus No. Device No. Func No. Vendor ID Device ID Device Class            IRQ", ATTR);
     text(b, c, bus, 17, 0, "-----------------------------------------------------------------------------", ATTR);
     let devs = bus.dev.pci.devices();
-    for (i, (dev, ven, did, class)) in devs.iter().enumerate() {
-        let name = match class >> 8 {
+    for (i, d) in devs.iter().enumerate() {
+        let name = match d.class >> 8 {
             0x0600 => "Host Bridge",
+            0x0601 => "ISA Bridge",
+            0x0101 => "IDE Controller",
             0x0300 => "VGA Display Controller",
             0x0200 => "Network Controller",
             _ => "Other Device",
         };
-        let l = format!("   0       {:>2}         0       {ven:04X}      {did:04X}    {name:<24} NA", dev);
+        let irq = d.irq.map_or("NA".into(), |i| i.to_string());
+        let l = format!("   0       {:>2}         {}       {:04X}      {:04X}    {name:<24} {irq}", d.devfn >> 3, d.devfn & 7, d.vendor, d.device);
         text(b, c, bus, 18 + i as u32, 0, &l, ATTR);
     }
     let row = 18 + devs.len() as u32;
@@ -344,7 +347,7 @@ fn draw_setup(b: &mut Bios, c: &Cpu, bus: &mut Bus) {
     let bg = 0x17;
     video::fill_rect(b, c, bus, 0, 0, 24, 79, bg);
     text(b, c, bus, 0, 0, &format!("{:^80}", "PC-MMX BIOS SETUP UTILITY"), 0x1F);
-    text(b, c, bus, 1, 0, &format!("{:^80}", "(C) 1995 PC-MMX Project"), bg);
+    text(b, c, bus, 1, 0, &format!("{:^80}", "(C) 1997 PC-MMX Project"), bg);
     text(b, c, bus, 2, 0, &"═".repeat(80), bg);
     for i in 0..ITEMS.len() {
         let row = 4 + i as u32 + if i >= 8 { 1 } else { 0 };

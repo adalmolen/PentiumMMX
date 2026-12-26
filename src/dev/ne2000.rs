@@ -1,4 +1,4 @@
-//! NE2000-compatible ISA network card: National DP8390 core with 16 KB of
+//! NE2000-compatible PCI network card (RTL8029): National DP8390 core with 16 KB of
 //! buffer memory (pages 40h-7Fh), remote DMA through the data port and a
 //! station-address PROM. Fixed resources: I/O 300h-31Fh, IRQ 10.
 //!
@@ -6,6 +6,7 @@
 //! offered with `receive`. Whether a cable is connected (network on) is
 //! decided by the owner: with the network off frames are simply not passed on.
 
+/// Address where the BIOS maps the 32 registers.
 pub const IO_BASE: u16 = 0x300;
 pub const IRQ: u8 = 10;
 
@@ -146,8 +147,8 @@ impl Ne2000 {
         }
     }
 
-    pub fn read(&mut self, port: u16) -> u8 {
-        let off = port.wrapping_sub(IO_BASE) & 0x1F;
+    pub fn read(&mut self, reg: u16) -> u8 {
+        let off = reg & 0x1F;
         let v = match off {
             0x10..=0x17 => self.data_read(1) as u8,
             0x18..=0x1F => {
@@ -194,8 +195,8 @@ impl Ne2000 {
         v
     }
 
-    pub fn write(&mut self, port: u16, v: u8) {
-        let off = port.wrapping_sub(IO_BASE) & 0x1F;
+    pub fn write(&mut self, reg: u16, v: u8) {
+        let off = reg & 0x1F;
         match off {
             0x10..=0x17 => self.data_write(v as u16, 1),
             0x18..=0x1F => self.reset(),
@@ -461,7 +462,7 @@ mod tests {
     use super::*;
 
     fn out(n: &mut Ne2000, r: u16, v: u8) {
-        n.write(IO_BASE + r, v)
+        n.write(r, v)
     }
 
     #[test]

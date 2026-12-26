@@ -98,6 +98,11 @@ pub struct Devices {
     pub sfx: Option<Box<dyn FnMut() -> f32 + Send>>,
     pub network_on: bool,
     pub ne: crate::dev::ne2000::Ne2000,
+    /// I/O addresses of the network card and the bus-master IDE registers
+    ne_base: Option<u16>,
+    bm_base: Option<u16>,
+    /// edge/level control of the interrupt inputs
+    elcr: [u8; 2],
     pub nat: Option<crate::net::Nat>,
     pub port_forward: Vec<String>,
     net_poll_at: u64,
@@ -106,7 +111,7 @@ pub struct Devices {
 
 impl Devices {
     pub fn new() -> Devices {
-        Devices {
+        let mut d = Devices {
             now: 0,
             pic: Pic::new(),
             pit: Pit::new(),
@@ -148,11 +153,16 @@ impl Devices {
             sfx: None,
             network_on: false,
             ne: crate::dev::ne2000::Ne2000::new([0x52, 0x54, 0x00, 0x12, 0x34, 0x56]),
+            ne_base: None,
+            bm_base: None,
+            elcr: [0; 2],
             nat: None,
             port_forward: Vec::new(),
             net_poll_at: 0,
             trace_net: std::env::var_os("PCMMX_TRACE_NET").is_some(),
-        }
+        };
+        d.pci_changed();
+        d
     }
 
     /// Reset of all devices at power-on / POST (memory and media stay).
@@ -171,6 +181,8 @@ impl Devices {
             u.reset();
         }
         self.pci.reset();
+        self.pci_changed();
+        self.elcr = [0; 2];
         self.ne.reset();
         self.port61 = 0;
         self.port92 = 0;
@@ -244,6 +256,7 @@ impl Devices {
         // IDE
         for (i, c) in self.ide.iter_mut().enumerate() {
             c.tick(now);
+            c.bus_master_run(bus_ram);
             if c.irq {
                 c.irq = false;
                 self.pic.raise(if i == 0 { 14 } else { 15 });
@@ -403,6 +416,21 @@ impl Devices {
         self.ne_irq();
     }
 
+    pub fn pci_write(&mut self, port: u16, size: u8, v: u32) {
+        self.pci.write(port, size, v);
+        self.pci_changed();
+    }
+
+    /// Move the devices to the addresses in their configuration space.
+    fn pci_changed(&mut self) {
+        self.ne_base = self.pci.net_base();
+        self.bm_base = self.pci.bm_base();
+        let base = self.pci.vga_base();
+        if base != self.vga.lfb_base {
+            self.vga.set_lfb_base(base);
+        }
+    }
+
     pub fn ne_irq(&mut self) {
         if self.ne.irq_raise {
             self.ne.irq_raise = false;
@@ -429,13 +457,16 @@ fn is_ide_data(p: u16) -> bool {
     p == 0x1F0 || p == 0x170
 }
 
-fn is_ne_data(p: u16) -> bool {
-    (0x310..=0x317).contains(&p)
+/// Register number if the port belongs to the network card.
+fn ne_register(b: &Bus, p: u16) -> Option<u16> {
+    b.dev.ne_base.map(|base| p.wrapping_sub(base)).filter(|&r| r < 0x20)
 }
 
-fn is_s3_engine(p: u16) -> bool {
-    // byte accesses to the high half (9AE9 and the like) included
-    p >= 0x4000 && (p & 0x03FE == 0x02E8 || p & 0x03FE == 0x02EA) && p & !1 != 0x42EA
+/// Channel and register number if the port belongs to the bus-master IDE
+/// function.
+fn bm_register(b: &Bus, p: u16) -> Option<(usize, u16)> {
+    let r = b.dev.bm_base.map(|base| p.wrapping_sub(base)).filter(|&r| r < 0x10)?;
+    Some((r as usize >> 3, r & 7))
 }
 
 /// PCMMX_TRACE_IO=seconds: print port I/O from that emulated time on.
@@ -465,7 +496,7 @@ fn io_read_inner(b: &mut Bus, port: u16, sz: u8) -> u32 {
         let lo = ch.data_read() as u32;
         return if sz == 4 { lo | (ch.data_read() as u32) << 16 } else { lo };
     }
-    if is_ne_data(port) && sz > 1 {
+    if sz > 1 && ne_register(b, port).is_some_and(|r| r & 0x18 == 0x10) {
         let v = b.dev.ne.data_read(sz);
         b.dev.ne_irq();
         return v;
@@ -476,9 +507,6 @@ fn io_read_inner(b: &mut Bus, port: u16, sz: u8) -> u32 {
             v |= (b.dev.vga_replay.pop_front().unwrap_or(0) as u32) << (i * 8);
         }
         return v;
-    }
-    if is_s3_engine(port) {
-        return b.dev.vga.engine_read(port, sz);
     }
     if (0xCF8..=0xCFF).contains(&port) && (port >= 0xCFC || sz == 4) {
         return b.dev.pci.read(port, sz);
@@ -505,7 +533,7 @@ pub fn io_write(b: &mut Bus, port: u16, sz: u8, v: u32) {
         }
         return;
     }
-    if is_ne_data(port) && sz > 1 {
+    if sz > 1 && ne_register(b, port).is_some_and(|r| r & 0x18 == 0x10) {
         b.dev.ne.data_write(v as u16, 2);
         if sz == 4 {
             b.dev.ne.data_write((v >> 16) as u16, 2);
@@ -513,14 +541,8 @@ pub fn io_write(b: &mut Bus, port: u16, sz: u8, v: u32) {
         b.dev.ne_irq();
         return;
     }
-    if is_s3_engine(port) {
-        b.dev.vga.engine_write(port, sz, v);
-        return;
-    }
     if (0xCF8..=0xCFF).contains(&port) && (port >= 0xCFC || sz == 4) {
-        if let Some(bar) = b.dev.pci.write(port, sz, v) {
-            b.dev.vga.set_lfb_base(bar);
-        }
+        b.dev.pci_write(port, sz, v);
         return;
     }
     for i in 0..sz as u16 {
@@ -609,13 +631,20 @@ pub fn io_read8(b: &mut Bus, port: u16) -> u8 {
             }
             b.dev.vga.io_read(port)
         }
-        0x300..=0x31F => {
-            let v = b.dev.ne.read(port);
-            b.dev.ne_irq();
-            v
-        }
         0xCF9 => 0,
-        _ => 0xFF,
+        0x4D0 | 0x4D1 => b.dev.elcr[port as usize & 1],
+        _ => {
+            if let Some(r) = ne_register(b, port) {
+                let v = b.dev.ne.read(r);
+                b.dev.ne_irq();
+                v
+            } else if let Some((ch, r)) = bm_register(b, port) {
+                sync(b);
+                b.dev.ide[ch].bus_master_read(r)
+            } else {
+                0xFF
+            }
+        }
     }
 }
 
@@ -704,16 +733,21 @@ pub fn io_write8(b: &mut Bus, port: u16, v: u8) {
         0x3F8..=0x3FF => b.dev.uart[0].write(port, v),
         0x2F8..=0x2FF => b.dev.uart[1].write(port, v),
         0x3B0..=0x3DF => b.dev.vga.io_write(port, v),
-        0x300..=0x31F => {
-            b.dev.ne.write(port, v);
-            b.dev.ne_irq();
-        }
         0xCF9 => {
             if v & 4 != 0 {
                 b.dev.reset_request = true;
             }
         }
-        _ => {}
+        0x4D0 | 0x4D1 => b.dev.elcr[port as usize & 1] = v,
+        _ => {
+            if let Some(r) = ne_register(b, port) {
+                b.dev.ne.write(r, v);
+                b.dev.ne_irq();
+            } else if let Some((ch, r)) = bm_register(b, port) {
+                sync(b);
+                b.dev.ide[ch].bus_master_write(r, v);
+            }
+        }
     }
 }
 
@@ -767,7 +801,7 @@ impl Machine {
     }
 
     pub fn attach_hdd(&mut self, disk: Disk) {
-        self.bus.dev.ide[0].drives[0] = Some(Drive::new_ata(disk, "PC-MMX HARD DISK 512MB"));
+        self.bus.dev.ide[0].drives[0] = Some(Drive::new_ata(disk, "PC-MMX HARD DISK 2GB"));
     }
 
     pub fn attach_host(&mut self, disk: Disk, fs: HostFs) {

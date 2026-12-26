@@ -1,19 +1,19 @@
-//! S3 Trio64 (86C764) PCI graphics adapter with 4 MB of video memory.
+//! S3 ViRGE (86C325) PCI graphics adapter with 4 MB of video memory.
 //!
 //! Full VGA (sequencer, graphics controller with latches and all write and
 //! read modes, CRTC, attribute controller, 256-colour DAC) plus the S3
 //! extensions: chip identification, extended CRTC/sequencer registers, bank
-//! switching, the linear frame buffer, the hardware cursor and the 2D
-//! graphics engine (in `s3accel.rs`).
+//! switching, the linear frame buffer, the hardware cursor, the
+//! memory-mapped registers and the 2D graphics engine (in `virge.rs`).
 //!
 //! Video memory layout: byte `planar_address * 4 + plane`. In the S3
 //! enhanced modes the CPU addresses video memory linearly, which gives the
 //! same bytes as the planar layout seen four planes at a time.
 
-use super::s3accel::Engine;
+use super::virge::Engine;
 
 pub const VRAM_SIZE: usize = 4 * 1024 * 1024;
-const VRAM_MASK: usize = VRAM_SIZE - 1;
+pub const VRAM_MASK: usize = VRAM_SIZE - 1;
 
 pub struct VgaState {
     vram: Vec<u8>,
@@ -64,7 +64,8 @@ pub struct Vga {
     /// count of mode changes seen by the renderer (resolution switch effect)
     pub mode_serial: u64,
     last_geom: (u32, u32, u32),
-    mmio_lo: [u8; 4],
+    /// registers 8000h-8FFFh of the memory-mapped space without a function here
+    mmio_reg: Vec<u32>,
     pub hw_cursor_fg: [u8; 4],
     pub hw_cursor_bg: [u8; 4],
     cursor_fg_idx: usize,
@@ -127,7 +128,7 @@ impl Vga {
             frames: 0,
             mode_serial: 0,
             last_geom: (0, 0, 0),
-            mmio_lo: [0; 4],
+            mmio_reg: vec![0; 0x400],
             hw_cursor_fg: [0xFF; 4],
             hw_cursor_bg: [0; 4],
             cursor_fg_idx: 0,
@@ -160,8 +161,8 @@ impl Vga {
         self.gc[8] = 0xFF;
         self.dac_mask = 0xFF;
         // S3 identification and configuration
-        self.crtc[0x2D] = 0x88;
-        self.crtc[0x2E] = 0x11;
+        self.crtc[0x2D] = 0x56;
+        self.crtc[0x2E] = 0x31;
         self.crtc[0x2F] = 0x00;
         self.crtc[0x30] = 0xE1;
         self.crtc[0x32] = 0x00;
@@ -218,10 +219,6 @@ impl Vga {
         self.crtc[0x5A] = (base >> 16) as u8;
     }
 
-    fn mmio(&self) -> bool {
-        self.crtc[0x53] & 0x10 != 0
-    }
-
     pub fn dpms_standby(&self) -> bool {
         self.seq[0x0D] & 0xF0 != 0
     }
@@ -245,9 +242,6 @@ impl Vga {
     }
 
     pub fn mem_read(&mut self, a: u32) -> u8 {
-        if self.mmio() && (0xA_0000..0xB_0000).contains(&a) {
-            return self.mmio_read(a);
-        }
         let Some(off) = self.window(a) else { return 0xFF };
         if self.enhanced() {
             let i = (off as usize + (self.bank() << 16)) & VRAM_MASK;
@@ -293,9 +287,6 @@ impl Vga {
     pub fn mem_write(&mut self, a: u32, v: u8) {
         if self.trace && (0xB_8000..0xB_8400).contains(&a) {
             eprintln!("vga: w {a:05X} {v:02X} gc6 {:02X} seq4 {:02X} cr31 {:02X} cr53 {:02X} map {:02X}", self.gc[6], self.seq[4], self.crtc[0x31], self.crtc[0x53], self.seq[2]);
-        }
-        if self.mmio() && (0xA_0000..0xB_0000).contains(&a) {
-            return self.mmio_write(a, v);
         }
         let Some(off) = self.window(a) else { return };
         if self.enhanced() {
@@ -354,43 +345,70 @@ impl Vga {
         }
     }
 
-    pub fn lfb_read(&mut self, off: u32) -> u8 {
-        self.vram[off as usize & VRAM_MASK]
-    }
-
-    pub fn lfb_write(&mut self, off: u32, v: u8) {
-        if (off as usize) < VRAM_SIZE {
-            self.vram[off as usize] = v;
+    /// Read from the 64 MB window of the card: the frame buffer at its start
+    /// and the registers from 16 MB.
+    pub fn lfb_read(&mut self, off: u32, size: u8) -> u32 {
+        let i = off as usize;
+        if i < VRAM_SIZE {
+            let v = u32::from_le_bytes([self.vram[i], self.vram[i + 1], self.vram[i + 2], self.vram[i + 3]]);
+            return v & u32::MAX >> (32 - size as u32 * 8);
+        }
+        match off >> 24 {
+            1 => self.mmio_read(off & 0xFF_FFFF, size),
+            _ => u32::MAX,
         }
     }
 
-    fn mmio_read(&mut self, a: u32) -> u8 {
-        let off = a - 0xA_0000;
-        if off >= 0x8000 && off & 0xFFFC != 0xE2E8 {
-            let port = off as u16 & !1;
-            let v = self.engine.read_mmio(port, &mut self.vram, &self.crtc);
-            return if off & 1 != 0 { (v >> 8) as u8 } else { v as u8 };
+    pub fn lfb_write(&mut self, off: u32, size: u8, v: u32) {
+        let (i, n) = (off as usize, size as usize);
+        if i < VRAM_SIZE {
+            self.vram[i..i + n].copy_from_slice(&v.to_le_bytes()[..n]);
+        } else if off >> 24 == 1 {
+            self.mmio_write(off & 0xFF_FFFF, size, v);
         }
-        // pixel transfer read
-        self.engine.pix_read_byte(&mut self.vram, &self.crtc)
     }
 
-    fn mmio_write(&mut self, a: u32, v: u8) {
-        let off = a - 0xA_0000;
-        if off >= 0x8000 && off & 0xFFFC != 0xE2E8 {
-            if off & 1 == 0 {
-                self.mmio_lo[0] = v;
-            } else {
-                let w = (v as u16) << 8 | self.mmio_lo[0] as u16;
-                let port = off as u16 & !1;
-                self.engine.write_mmio(port, w, &mut self.vram, &self.crtc);
-            }
-            return;
-        }
+    /// Read from the memory-mapped registers, 16 MB above the frame buffer.
+    pub fn mmio_read(&mut self, off: u32, size: u8) -> u32 {
+        let v = match off & 0xFFFF {
+            o @ 0x83B0..=0x83DF => (0..size as u16).fold(0, |v, i| v | (self.io_read((o as u16 - 0x8000) + i) as u32) << (i * 8)),
+            // subsystem status: engine idle, 16 free FIFO entries
+            o @ 0x8504..=0x8507 => 0x3000 >> ((o & 3) * 8),
+            o @ 0xA000..=0xAFFF => self.engine.read(o) >> ((o & 3) * 8),
+            o @ 0x8000..=0x8FFF => self.mmio_reg[(o as usize & 0xFFF) >> 2] >> ((o & 3) * 8),
+            _ => 0,
+        };
         if self.trace_s3 {
-            eprintln!("pixw {off:04X} {v:02X}");
+            eprintln!("s3: mmio r{size} {off:06X} -> {v:X}");
         }
-        self.engine.pix_write_bytes(&[v], &mut self.vram, &self.crtc);
+        v
+    }
+
+    pub fn mmio_write(&mut self, off: u32, size: u8, v: u32) {
+        if self.trace_s3 {
+            eprintln!("s3: mmio w{size} {off:06X} <- {v:X}");
+        }
+        let merge = |old: u32| {
+            let (sh, mask) = ((off & 3) * 8, u32::MAX >> (32 - size as u32 * 8));
+            old & !(mask << sh) | (v & mask) << sh
+        };
+        match off & 0xFFFF {
+            0..=0x7FFF => self.engine.image_data(&v.to_le_bytes()[..size as usize], &mut self.vram),
+            o @ 0x83B0..=0x83DF => {
+                for i in 0..size as u16 {
+                    self.io_write((o as u16 - 0x8000) + i, (v >> (i * 8)) as u8);
+                }
+            }
+            o @ 0xA000..=0xAFFF => {
+                let v = merge(self.engine.read(o));
+                self.engine.write(o, v, &mut self.vram);
+            }
+            o @ 0x8000..=0x8FFF => {
+                let r = &mut self.mmio_reg[(o as usize & 0xFFF) >> 2];
+                *r = merge(*r);
+            }
+            _ => {}
+        }
     }
 
     // ------------------------------------------------------------ ports
@@ -666,41 +684,6 @@ impl Vga {
         let t = self.now.saturating_sub(self.frame_start);
         let line = (t / self.line_ns.max(1)) as u32;
         line >= self.vrs && line < self.vrs + 2
-    }
-
-    // ------------------------------------------------------------ S3 engine ports
-    pub fn engine_read(&mut self, port: u16, size: u8) -> u32 {
-        if port == 0xE2E8 || port == 0xE2EA {
-            let mut v = 0u32;
-            for i in 0..size {
-                v |= (self.engine.pix_read_byte(&mut self.vram, &self.crtc) as u32) << (i * 8);
-            }
-            return v;
-        }
-        let w = self.engine.read(port & !1, &mut self.vram, &self.crtc) as u32;
-        if port & 1 != 0 { w >> 8 } else { w }
-    }
-
-    pub fn engine_write(&mut self, port: u16, size: u8, v: u32) {
-        if self.trace_s3 {
-            eprintln!("s3: out {port:04X},{v:0w$X}", w = size as usize * 2);
-        }
-        if port == 0xE2E8 || port == 0xE2EA {
-            let b = v.to_le_bytes();
-            self.engine.pix_write_sized(&b[..size as usize], &mut self.vram, &self.crtc);
-            return;
-        }
-        if size == 1 {
-            // byte access to a 16-bit register
-            let cur = self.engine.shadow(port & !1);
-            let w = if port & 1 != 0 { (cur & 0x00FF) | (v as u16) << 8 } else { (cur & 0xFF00) | v as u16 };
-            self.engine.write(port & !1, w, &mut self.vram, &self.crtc);
-        } else {
-            self.engine.write(port, v as u16, &mut self.vram, &self.crtc);
-            if size == 4 {
-                self.engine.write(port + 2, (v >> 16) as u16, &mut self.vram, &self.crtc);
-            }
-        }
     }
 
     // ------------------------------------------------------------ rendering

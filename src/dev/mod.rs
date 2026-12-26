@@ -10,7 +10,7 @@ pub mod ne2000;
 pub mod opl;
 pub mod pci;
 pub mod pic_pit;
-pub mod s3accel;
 pub mod sb16;
 pub mod uart;
 pub mod vga;
+pub mod virge;

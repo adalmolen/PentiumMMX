@@ -1051,10 +1051,10 @@ impl Bios {
                     set_cf(cpu, true);
                     return;
                 }
-                let found: Vec<u8> = bus.dev.pci.devices().into_iter().filter(|d| d.1 == ven && d.2 == dev).map(|d| d.0).collect();
+                let found: Vec<u8> = bus.dev.pci.devices().into_iter().filter(|d| d.vendor == ven && d.device == dev).map(|d| d.devfn).collect();
                 match found.get(idx as usize) {
                     Some(&d) => {
-                        set16(cpu, EBX, (d as u16) << 3);
+                        set16(cpu, EBX, d as u16);
                         ok(cpu);
                     }
                     None => {
@@ -1066,10 +1066,10 @@ impl Bios {
             0x03 => {
                 let class = cpu.r[ECX] & 0xFF_FFFF;
                 let idx = cpu.r[ESI] as u16;
-                let found: Vec<u8> = bus.dev.pci.devices().into_iter().filter(|d| d.3 == class).map(|d| d.0).collect();
+                let found: Vec<u8> = bus.dev.pci.devices().into_iter().filter(|d| d.class == class).map(|d| d.devfn).collect();
                 match found.get(idx as usize) {
                     Some(&d) => {
-                        set16(cpu, EBX, (d as u16) << 3);
+                        set16(cpu, EBX, d as u16);
                         ok(cpu);
                     }
                     None => {
@@ -1093,24 +1093,9 @@ impl Bios {
                         set16(cpu, ECX, v as u16);
                     }
                     0x0A => cpu.r[ECX] = bus.dev.pci.read(port, 4),
-                    0x0B => {
-                        let r = bus.dev.pci.write(port, 1, cl(cpu) as u32);
-                        if let Some(b) = r {
-                            bus.dev.vga.set_lfb_base(b);
-                        }
-                    }
-                    0x0C => {
-                        let r = bus.dev.pci.write(port, 2, cx(cpu) as u32);
-                        if let Some(b) = r {
-                            bus.dev.vga.set_lfb_base(b);
-                        }
-                    }
-                    _ => {
-                        let r = bus.dev.pci.write(port, 4, cpu.r[ECX]);
-                        if let Some(b) = r {
-                            bus.dev.vga.set_lfb_base(b);
-                        }
-                    }
+                    0x0B => bus.dev.pci_write(port, 1, cl(cpu) as u32),
+                    0x0C => bus.dev.pci_write(port, 2, cx(cpu) as u32),
+                    _ => bus.dev.pci_write(port, 4, cpu.r[ECX]),
                 }
                 bus.dev.pci.addr = save;
                 ok(cpu);
