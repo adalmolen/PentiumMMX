@@ -1018,7 +1018,7 @@ impl Cpu {
         Ok(())
     }
 
-    fn imul2(&mut self, a: u32, b: u32, sz: u8) -> u32 {
+    pub(super) fn imul2(&mut self, a: u32, b: u32, sz: u8) -> u32 {
         let x = sext(a, sz) as i32 as i64;
         let y = sext(b, sz) as i32 as i64;
         let p = x * y;
@@ -1031,7 +1031,7 @@ impl Cpu {
         r
     }
 
-    fn group3(&mut self, bus: &mut Bus, ea: &Ea, sz: u8) -> R<()> {
+    pub(super) fn group3(&mut self, bus: &mut Bus, ea: &Ea, sz: u8) -> R<()> {
         match ea.reg {
             0 | 1 => {
                 let a = self.rm_read(bus, ea, sz)?;

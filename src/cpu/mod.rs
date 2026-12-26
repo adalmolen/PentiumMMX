@@ -14,6 +14,7 @@
 
 pub mod alu;
 pub mod f80;
+mod fast;
 pub mod exec;
 pub mod fpu;
 pub mod mmx;
@@ -270,6 +271,8 @@ pub struct Cpu {
     a20_seen: bool,
     pub(crate) fetch_page: u32,
     pub(crate) fetch_base: usize,
+    /// decoded instructions, see fast.rs
+    cache: fast::Cache,
 }
 
 impl Default for Cpu {
@@ -346,6 +349,7 @@ impl Cpu {
             a20_seen: false,
             fetch_page: u32::MAX,
             fetch_base: 0,
+            cache: fast::new_cache(),
         };
         c.reset();
         c
@@ -1038,17 +1042,6 @@ impl Cpu {
     #[inline]
     pub fn irq_allowed(&self) -> bool {
         self.eflags & IF != 0 && !self.inhibit
-    }
-
-    /// Execute instructions until `limit` cycles, an event other than
-    /// [`Step::Ok`], or a device asking for attention.
-    pub fn run_slice(&mut self, bus: &mut Bus, limit: u64) -> Step {
-        loop {
-            let s = self.step(bus);
-            if s != Step::Ok || self.cycles >= limit || bus.dev.int_dirty || bus.dev.reset_request {
-                return s;
-            }
-        }
     }
 
     /// Execute one instruction (or a slice of a REP string instruction).

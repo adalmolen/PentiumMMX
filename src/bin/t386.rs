@@ -29,7 +29,7 @@ fn main() {
         if trace {
             eprintln!("{:04X}:{:08X} post={:02X}", cpu.seg[CS].sel, cpu.eip, post);
         }
-        let s = cpu.step(&mut bus);
+        let s = cpu.run_slice(&mut bus, 0);
         n += 1;
         for (p, v) in bus.flat_io.drain(..) {
             match p {
