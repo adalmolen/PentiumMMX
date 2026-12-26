@@ -208,6 +208,7 @@ impl Cpu {
         let reg = (m >> 3) & 7;
         let ok = match op {
             0xAB | 0xB3 | 0xBB | 0xB0 | 0xB1 | 0xC0 | 0xC1 => mem,
+            0xC7 => mem && reg == 1,
             0xBA => mem && reg >= 5,
             _ => false,
         };
@@ -715,15 +716,26 @@ impl Cpu {
                 self.fpu_check_pending(bus)?;
             }
             0x9C => {
-                if self.v86() && self.iopl() < 3 {
-                    return Err(gp(0));
-                }
-                let f = self.get_flags() & !(VM | RF);
+                let f = if self.v86() && self.iopl() < 3 {
+                    if self.cr4 & CR4_VME == 0 || self.o32 {
+                        return Err(gp(0));
+                    }
+                    self.vme_flags()
+                } else {
+                    self.get_flags() & !(VM | RF)
+                };
                 self.push(bus, f)?;
             }
             0x9D => {
                 if self.v86() && self.iopl() < 3 {
-                    return Err(gp(0));
+                    if self.cr4 & CR4_VME == 0 || self.o32 {
+                        return Err(gp(0));
+                    }
+                    let sp = self.sp();
+                    let v = self.rd16(bus, SS, sp)? as u32;
+                    self.vme_load_flags(v)?;
+                    self.set_sp(sp.wrapping_add(2));
+                    return Ok(());
                 }
                 let v = self.pop(bus)?;
                 self.popf_value(v);
@@ -865,7 +877,13 @@ impl Cpu {
                     let iopl = self.iopl();
                     let ok = if self.v86() { iopl == 3 } else { self.cpl <= iopl };
                     if !ok {
-                        return Err(gp(0));
+                        // the virtual interrupt flag (VME, or PVI at CPL 3)
+                        let ext = if self.v86() { CR4_VME } else { CR4_PVI };
+                        if self.cr4 & ext == 0 || self.cpl != 3 || (op == 0xFB && self.eflags & VIP != 0) {
+                            return Err(gp(0));
+                        }
+                        self.set_flag(VIF, op == 0xFB);
+                        return Ok(());
                     }
                 }
                 if op == 0xFA {
@@ -930,6 +948,9 @@ impl Cpu {
         let mut m: u32 = CF | PF | AF | ZF | SF | TF | DF | OF | NT;
         if self.o32 {
             m |= AC | ID;
+            if self.cpl == 0 {
+                self.eflags &= !(VIF | VIP);
+            }
         } else {
             m &= 0xFFFF;
         }
@@ -943,6 +964,23 @@ impl Cpu {
         if self.o32 {
             self.eflags &= !RF;
         }
+    }
+
+    /// FLAGS as a virtual-8086 program with IOPL < 3 sees them when the
+    /// virtual mode extensions are on: IF is VIF and IOPL reads as 3.
+    pub(crate) fn vme_flags(&self) -> u32 {
+        let f = self.get_flags() & 0xFFFF & !IF | IOPL;
+        if self.eflags & VIF != 0 { f | IF } else { f }
+    }
+
+    /// The reverse of [`Cpu::vme_flags`], for POPF and IRET.
+    pub(crate) fn vme_load_flags(&mut self, v: u32) -> R<()> {
+        if v & TF != 0 || (v & IF != 0 && self.eflags & VIP != 0) {
+            return Err(gp(0));
+        }
+        self.set_flags_masked(v, CF | PF | AF | ZF | SF | TF | DF | OF | NT);
+        self.set_flag(VIF, v & IF != 0);
+        Ok(())
     }
 
     fn enter(&mut self, bus: &mut Bus, size: u32, level: u32) -> R<()> {
@@ -1428,7 +1466,9 @@ impl Cpu {
                         } else {
                             (self.idtr_base, self.idtr_limit)
                         };
-                        let base = if self.o32 { base } else { base & 0x00FF_FFFF };
+                        // Real processors store all 32 bits of the base, also with a
+                        // 16-bit operand size (the manuals say 24). OS/2's LVM driver
+                        // reads its GDT address this way.
                         self.seg_check(ea.seg, ea.off, 6, true)?;
                         self.wr16(bus, ea.seg, ea.off, limit as u16)?;
                         self.wr32(bus, ea.seg, ea.off.wrapping_add(2), base)?;
@@ -1511,7 +1551,7 @@ impl Cpu {
                 }
                 self.cycles += 4;
             }
-            0x20..=0x23 | 0x24 | 0x26 => {
+            0x20..=0x23 => {
                 let m = self.fetch8(bus)?;
                 if (self.pmode() && self.cpl != 0) || self.v86() {
                     return Err(gp(0));
@@ -1524,6 +1564,7 @@ impl Cpu {
                             0 => self.cr0,
                             2 => self.cr2,
                             3 => self.cr3,
+                            4 => self.cr4,
                             _ => return Err(ud()),
                         };
                         self.r[rm] = v;
@@ -1546,9 +1587,18 @@ impl Cpu {
                                 self.cr3 = v & 0xFFFF_F018;
                                 self.flush_tlb();
                             }
+                            4 => {
+                                if v & !CR4_ALL != 0 {
+                                    return Err(gp(0));
+                                }
+                                self.cr4 = v;
+                                self.flush_tlb();
+                            }
                             _ => return Err(ud()),
                         }
                     }
+                    // with CR4.DE there are no aliases DR4 and DR5
+                    0x21 | 0x23 if matches!(reg, 4 | 5) && self.cr4 & CR4_DE != 0 => return Err(ud()),
                     0x21 => {
                         let v = match reg {
                             4 => self.dr[6],
@@ -1557,7 +1607,7 @@ impl Cpu {
                         };
                         self.r[rm] = v;
                     }
-                    0x23 => {
+                    _ => {
                         let v = self.r[rm];
                         match reg {
                             4 | 6 => self.dr[6] = (v & 0xE00F) | 0xFFFF_0FF0,
@@ -1565,19 +1615,29 @@ impl Cpu {
                             _ => self.dr[reg] = v,
                         }
                     }
-                    0x24 => {
-                        if reg < 3 {
-                            return Err(ud());
-                        }
-                        self.r[rm] = self.tr_regs[reg];
-                    }
-                    _ => {
-                        if reg < 3 {
-                            return Err(ud());
-                        }
-                        self.tr_regs[reg] = self.r[rm];
-                    }
                 }
+            }
+            // WRMSR, RDTSC, RDMSR, RDPMC
+            0x30..=0x33 => {
+                let allowed = match op {
+                    0x31 => self.cr4 & CR4_TSD == 0,
+                    0x33 => self.cr4 & CR4_PCE != 0,
+                    _ => false,
+                };
+                if self.v86() && !allowed || self.pmode() && self.cpl != 0 && !allowed {
+                    return Err(gp(0));
+                }
+                let v = (self.r[EDX] as u64) << 32 | self.r[EAX] as u64;
+                let r = match op {
+                    0x30 => return self.write_msr(self.r[ECX], v),
+                    0x31 => self.tsc(),
+                    0x32 => self.read_msr(self.r[ECX])?,
+                    _ if self.r[ECX] < 2 => self.perf[1 + self.r[ECX] as usize],
+                    _ => return Err(gp(0)),
+                };
+                self.r[EAX] = r as u32;
+                self.r[EDX] = (r >> 32) as u32;
+                self.cycles += 5;
             }
             0x80..=0x8F => {
                 let d = self.fetch_sz(bus, osz)?;
@@ -1697,6 +1757,24 @@ impl Cpu {
                 self.rm_write(bus, &ea, sz, r)?;
                 self.cycles += 2;
             }
+            0xC7 => {
+                // CMPXCHG8B
+                let ea = self.modrm(bus)?;
+                if ea.is_reg() || ea.reg != 1 {
+                    return Err(ud());
+                }
+                let d = self.rd64(bus, ea.seg, ea.off)?;
+                let old = (self.r[EDX] as u64) << 32 | self.r[EAX] as u64;
+                let new = (self.r[ECX] as u64) << 32 | self.r[EBX] as u64;
+                // the destination is always written
+                self.wr64(bus, ea.seg, ea.off, if d == old { new } else { d })?;
+                self.set_flag(ZF, d == old);
+                if d != old {
+                    self.r[EAX] = d as u32;
+                    self.r[EDX] = (d >> 32) as u32;
+                }
+                self.cycles += 9;
+            }
             0xC8..=0xCF => {
                 let i = (op & 7) as usize;
                 if self.o32 {
@@ -1705,6 +1783,7 @@ impl Cpu {
                     self.set_reg16(i, 0);
                 }
             }
+            _ if mmx::is_mmx(op) => return self.mmx(bus, op),
             _ => return Err(ud()),
         }
         Ok(())
@@ -1755,19 +1834,44 @@ impl Cpu {
         match self.r[EAX] {
             0 => {
                 self.r[EAX] = 1;
-                // "AuthenticAMD"
-                self.r[EBX] = u32::from_le_bytes(*b"Auth");
-                self.r[EDX] = u32::from_le_bytes(*b"enti");
-                self.r[ECX] = u32::from_le_bytes(*b"cAMD");
+                // "GenuineIntel"
+                self.r[EBX] = u32::from_le_bytes(*b"Genu");
+                self.r[EDX] = u32::from_le_bytes(*b"ineI");
+                self.r[ECX] = u32::from_le_bytes(*b"ntel");
             }
             _ => {
-                // family 4, model 0Fh (Am5x86 write-back), stepping 4
-                self.r[EAX] = 0x0000_04F4;
+                self.r[EAX] = SIGNATURE;
                 self.r[EBX] = 0;
                 self.r[ECX] = 0;
-                self.r[EDX] = 0x0000_0001; // FPU on chip
+                self.r[EDX] = FEATURES;
             }
         }
+        self.cycles += 13;
+    }
+
+    pub fn tsc(&self) -> u64 {
+        self.cycles.wrapping_add(self.tsc_offset)
+    }
+
+    /// Model specific registers of the Pentium MMX. The machine check
+    /// registers and TR12 read as zero.
+    fn read_msr(&self, n: u32) -> R<u64> {
+        Ok(match n {
+            0x00 | 0x01 | 0x0E => 0,
+            0x10 => self.tsc(),
+            0x11..=0x13 => self.perf[n as usize - 0x11],
+            _ => return Err(gp(0)),
+        })
+    }
+
+    fn write_msr(&mut self, n: u32, v: u64) -> R<()> {
+        match n {
+            0x00 | 0x01 | 0x0E => {}
+            0x10 => self.tsc_offset = v.wrapping_sub(self.cycles),
+            0x11..=0x13 => self.perf[n as usize - 0x11] = v & 0xFF_FFFF_FFFF,
+            _ => return Err(gp(0)),
+        }
+        Ok(())
     }
 
     #[allow(dead_code)]

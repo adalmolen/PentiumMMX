@@ -8,9 +8,9 @@ use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
 
 /// Settings file name inside a PC folder.
-pub const SETTINGS: &str = "pc5x86.toml";
+pub const SETTINGS: &str = "pcmmx.toml";
 /// File inside a PC folder that is locked while the PC is open.
-const LOCK: &str = "pc5x86.lock";
+const LOCK: &str = "pcmmx.lock";
 
 fn home() -> PathBuf {
     PathBuf::from(std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into()))
@@ -18,22 +18,22 @@ fn home() -> PathBuf {
 
 /// The file that remembers the current PC folder.
 pub fn registry_path() -> PathBuf {
-    if let Ok(d) = std::env::var("PC5X86_REGISTRY") {
+    if let Ok(d) = std::env::var("PCMMX_REGISTRY") {
         return PathBuf::from(d);
     }
     let dir = if cfg!(target_os = "macos") {
-        home().join("Library/Application Support/PC-5x86")
+        home().join("Library/Application Support/PC-MMX")
     } else if cfg!(windows) {
-        std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| home()).join("PC-5x86")
+        std::env::var("APPDATA").map(PathBuf::from).unwrap_or_else(|_| home()).join("PC-MMX")
     } else {
-        std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".config")).join("pc5x86")
+        std::env::var("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|_| home().join(".config")).join("pcmmx")
     };
     dir.join("current-pc.txt")
 }
 
 /// The folder of the PC used last, if there is one.
 pub fn current() -> Option<PathBuf> {
-    if let Ok(d) = std::env::var("PC5X86_HOME") {
+    if let Ok(d) = std::env::var("PCMMX_HOME") {
         return Some(PathBuf::from(d));
     }
     if let Ok(s) = std::fs::read_to_string(registry_path()) {
@@ -43,7 +43,7 @@ pub fn current() -> Option<PathBuf> {
         }
     }
     // the folder used before PCs had names
-    let legacy = home().join("PC5x86");
+    let legacy = home().join("PCMMX");
     legacy.join(SETTINGS).is_file().then_some(legacy)
 }
 
@@ -149,10 +149,10 @@ pub fn find(what: &str) -> Option<PathBuf> {
 }
 
 /// The program that shows the start window. On macOS a PC runs in an app
-/// inside that app: `PC-5x86.app/Contents/Helpers/PC-5x86 Machine.app`.
+/// inside that app: `PC-MMX.app/Contents/Helpers/PC-MMX Machine.app`.
 pub fn program() -> std::io::Result<PathBuf> {
     let exe = std::env::current_exe()?;
-    let outer = exe.ancestors().nth(4).filter(|p| p.ends_with("Contents/Helpers")).and_then(|p| p.parent()).map(|p| p.join("MacOS/pc5x86"));
+    let outer = exe.ancestors().nth(4).filter(|p| p.ends_with("Contents/Helpers")).and_then(|p| p.parent()).map(|p| p.join("MacOS/pcmmx"));
     Ok(outer.filter(|p| p.is_file()).unwrap_or(exe))
 }
 
@@ -207,7 +207,7 @@ mod tests {
 
     #[test]
     fn list_shows_all_pcs_and_which_are_open() {
-        let home = std::env::temp_dir().join(format!("pc5x86-list-{}", std::process::id()));
+        let home = std::env::temp_dir().join(format!("pcmmx-list-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&home);
         let make = |folder: &str, name: &str| {
             let cfg = crate::config::Config { name: name.into(), ..Default::default() };

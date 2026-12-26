@@ -76,7 +76,7 @@ where
                     }
                 }
             },
-            |e| eprintln!("pc5x86: audio: {e}"),
+            |e| eprintln!("pcmmx: audio: {e}"),
             None,
         )
         .ok()

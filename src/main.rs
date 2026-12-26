@@ -1,7 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-//! PC-5x86: a mid-1990s midi-tower PC with an AMD Am5x86-133.
+//! PC-MMX: a mid-1990s midi-tower PC with an AMD Am5x86-133.
 
-use pc5x86::*;
+use pcmmx::*;
 
 use config::Config;
 use machine::Machine;
@@ -19,6 +19,7 @@ struct Args {
     setup: bool,
     pc: Option<String>,
     headless: bool,
+    interactive: bool,
     seconds: f64,
     type_text: Vec<(f64, String)>,
     mouse_moves: Vec<(f64, f64, f64, u8)>,
@@ -33,11 +34,11 @@ struct Args {
 
 fn usage() -> ! {
     println!(
-        "PC-5x86 emulator (AMD Am5x86-133, S3 Trio64, Sound Blaster 16)\n\n\
-         usage: pc5x86 [image] [options]\n\n\
-         image                diskette (.img/.ima) or CD (.iso/.cue) image\n\
+        "PC-MMX emulator (AMD Am5x86-133, S3 Trio64, Sound Blaster 16)\n\n\
+         usage: pcmmx [image] [options]\n\n\
+         image                diskette (.img/.ima) or CD (.iso/.cue/.ccd) image\n\
          --floppy-a IMAGE     diskette image in drive A: (3.5\")\n\
-         --cdrom IMAGE        CD-ROM image (.iso or .cue/.bin)\n\
+         --cdrom IMAGE        CD-ROM image (.iso, .cue/.bin or .ccd/.img)\n\
          --hdd IMAGE          hard disk image for C: (created when missing)\n\
          --host-dir FOLDER    host folder offered as drive D:\n\
          --no-host            do not offer a host folder\n\
@@ -45,7 +46,7 @@ fn usage() -> ! {
          --memory MB          installed memory, 2 - 64 MB (default 8)\n\
          --new-pc             set up another PC (name, memory, folder)\n\
          --pc NAME            open this PC (name or folder) without asking\n\
-         --config FILE        settings file (default ~/PC5x86/pc5x86.toml)\n\
+         --config FILE        settings file (default ~/PCMMX/pcmmx.toml)\n\
          --boot a|c|cd        boot from this drive only\n\
          --headless           run without a window (testing)\n\
          --seconds N          headless: emulated seconds to run\n\
@@ -74,6 +75,7 @@ fn parse_args() -> Args {
         setup: false,
         pc: None,
         headless: false,
+        interactive: false,
         seconds: 10.0,
         type_text: Vec::new(),
         mouse_moves: Vec::new(),
@@ -102,6 +104,10 @@ fn parse_args() -> Args {
             "--new-pc" => a.setup = true,
             "--pc" => a.pc = Some(val()),
             "--headless" => a.headless = true,
+            "--interactive" => {
+                a.headless = true;
+                a.interactive = true;
+            }
             "--seconds" => a.seconds = val().parse().unwrap_or(10.0),
             "--boot" => {
                 a.boot = match val().to_ascii_lowercase().as_str() {
@@ -142,7 +148,7 @@ fn parse_args() -> Args {
                     usage();
                 }
                 let l = other.to_ascii_lowercase();
-                if l.ends_with(".iso") || l.ends_with(".cue") {
+                if l.ends_with(".iso") || l.ends_with(".cue") || l.ends_with(".ccd") {
                     a.cdrom = Some(abs(other.to_string()));
                 } else {
                     a.floppy_a = Some(abs(other.to_string()));
@@ -199,12 +205,12 @@ fn main() {
             None => return,
         }
     }
-    let cfg_path = args.config.clone().unwrap_or_else(|| base.join("pc5x86.toml"));
+    let cfg_path = args.config.clone().unwrap_or_else(|| base.join("pcmmx.toml"));
     let base = cfg_path.parent().map(|p| p.to_path_buf()).unwrap_or(base);
     if !args.headless && args.config.is_some() {
         _lock = profile::lock(&base);
         if _lock.is_none() {
-            eprintln!("pc5x86: this PC is already open: {}", base.display());
+            eprintln!("pcmmx: this PC is already open: {}", base.display());
             std::process::exit(1);
         }
     }
@@ -228,7 +234,7 @@ fn main() {
         cfg.network = true;
     }
     if let Some(mb) = args.memory {
-        cfg.memory_mb = mb.clamp(pc5x86::bus::RAM_MB_MIN, pc5x86::bus::RAM_MB_MAX);
+        cfg.memory_mb = mb.clamp(pcmmx::bus::RAM_MB_MIN, pcmmx::bus::RAM_MB_MAX);
     }
 
     let mut m = Machine::new();
@@ -244,23 +250,23 @@ fn main() {
     if let Some(p) = Config::resolve(&base, &cfg.hdd)
         && let Err(e) = m.open_hdd(&p)
     {
-        eprintln!("pc5x86: hard disk {}: {}", p.display(), e);
+        eprintln!("pcmmx: hard disk {}: {}", p.display(), e);
     }
     if let Some(p) = Config::resolve(&base, &cfg.host_dir)
         && let Err(e) = m.open_host_dir(&p, cfg.host_write_back)
     {
-        eprintln!("pc5x86: host folder {}: {}", p.display(), e);
+        eprintln!("pcmmx: host folder {}: {}", p.display(), e);
     }
     m.attach_cdrom();
     if let Some(p) = Config::resolve(&base, &cfg.floppy_a)
         && let Err(e) = m.insert_floppy(&p)
     {
-        eprintln!("pc5x86: diskette {}: {}", p.display(), e);
+        eprintln!("pcmmx: diskette {}: {}", p.display(), e);
     }
     if let Some(p) = Config::resolve(&base, &cfg.cdrom)
         && let Err(e) = m.insert_cd(&p)
     {
-        eprintln!("pc5x86: CD-ROM {}: {}", p.display(), e);
+        eprintln!("pcmmx: CD-ROM {}: {}", p.display(), e);
     }
     let authentic = cfg.authentic_disk_speed && !args.fast;
     m.bus.dev.fdc.authentic = authentic;
@@ -268,9 +274,9 @@ fn main() {
         c.authentic = authentic;
     }
     m.bus.dev.volume = cfg.volume;
-    match pc5x86::net::parse_mac(&cfg.mac_address) {
+    match pcmmx::net::parse_mac(&cfg.mac_address) {
         Some(mac) => m.bus.dev.ne.set_mac(mac),
-        None => eprintln!("pc5x86: mac_address \"{}\" is not valid", cfg.mac_address),
+        None => eprintln!("pcmmx: mac_address \"{}\" is not valid", cfg.mac_address),
     }
     m.bus.dev.port_forward = cfg.port_forward.clone();
     m.bus.dev.set_network(cfg.network);
@@ -279,26 +285,18 @@ fn main() {
     m.trace = args.trace;
     m.power_on();
 
+    if args.interactive {
+        interactive(&mut m);
+        m.power_off();
+        return;
+    }
     if args.headless {
         let step = 10_000_000u64; // 10 ms
         let total = (args.seconds * 1e9) as u64;
         let mut typed: Vec<(u64, Vec<u8>)> = Vec::new();
         for (at, txt) in &args.type_text {
             let mut when = (*at * 1e9) as u64;
-            let mut rest = txt.as_str();
-            while let Some(ch) = rest.chars().next() {
-                // {name} types a special key, e.g. {esc}, {ctrl+esc}, {alt+c}
-                let codes = match rest.find('}').filter(|_| ch == '{') {
-                    Some(end) => {
-                        let k = special_key(&rest[1..end]);
-                        rest = &rest[end + 1..];
-                        k
-                    }
-                    None => {
-                        rest = &rest[ch.len_utf8()..];
-                        keymap::type_char(ch)
-                    }
-                };
+            for codes in key_presses(txt) {
                 typed.push((when, codes));
                 when += 60_000_000;
             }
@@ -329,13 +327,13 @@ fn main() {
                 let when = (*at * 1e9) as u64;
                 if when + step > t && when <= t {
                     if let Err(e) = m.insert_floppy(p) {
-                        eprintln!("pc5x86: diskette {}: {}", p.display(), e);
+                        eprintln!("pcmmx: diskette {}: {}", p.display(), e);
                     }
                 }
             }
             m.periodic_host();
-            // debugging: PC5X86_SHOTS=prefix:from:every saves screenshots
-            if let Ok(spec) = std::env::var("PC5X86_SHOTS") {
+            // debugging: PCMMX_SHOTS=prefix:from:every saves screenshots
+            if let Ok(spec) = std::env::var("PCMMX_SHOTS") {
                 let f: Vec<&str> = spec.split(':').collect();
                 if let (Some(pre), Some(from), Some(every)) = (f.first(), f.get(1).and_then(|v| v.parse::<f64>().ok()), f.get(2).and_then(|v| v.parse::<f64>().ok())) {
                     let (from, every) = ((from * 1e9) as u64, ((every * 1e9) as u64).max(step));
@@ -361,7 +359,7 @@ fn main() {
             }
             m.bus.dev.audio.clear();
             if m.bios.power_off_request {
-                eprintln!("pc5x86: the machine switched itself off (APM)");
+                eprintln!("pcmmx: the machine switched itself off (APM)");
                 break;
             }
         }
@@ -379,7 +377,7 @@ fn main() {
             m.cpu.eip
         );
         // debugging: host time per emulated second (average and worst 10 ms)
-        if std::env::var("PC5X86_TIMING").is_ok() {
+        if std::env::var("PCMMX_TIMING").is_ok() {
             for (n, c) in step_times.chunks(100).enumerate() {
                 let sum: f32 = c.iter().sum();
                 eprintln!("timing {n:4} s: load {:3.0}%  worst step {:5.1} ms  steps over 10 ms: {}", sum / 10.0, c.iter().fold(0f32, |a, &b| a.max(b)), c.iter().filter(|&&v| v > 10.0).count());
@@ -396,19 +394,19 @@ fn main() {
             eprintln!("INT 08 {}  INT 1C {}  INT 72 {}  ticks {:02X?}  PIT0 mode {} reload {} counting {}", v(8), v(0x1C), v(0x72), &r[0x46C..0x470], m.bus.dev.pit.ch[0].mode, m.bus.dev.pit.ch[0].reload, m.bus.dev.pit.ch[0].counting);
             let lin = m.cpu.seg[cpu::CS].base.wrapping_add(m.cpu.eip).wrapping_sub(32);
             let mut code = [0u8; 96];
-            pc5x86::bios::rd_block(&m.cpu, &mut m.bus, lin, &mut code);
+            pcmmx::bios::rd_block(&m.cpu, &mut m.bus, lin, &mut code);
             eprintln!("code at {lin:08X}: {code:02X?}");
             let g = &m.cpu.r;
             eprintln!("EAX={:08X} ECX={:08X} EDX={:08X} EBX={:08X} ESP={:08X} EBP={:08X} ESI={:08X} EDI={:08X}", g[0], g[1], g[2], g[3], g[4], g[5], g[6], g[7]);
         }
-        if let Ok(p) = std::env::var("PC5X86_DUMP_VRAM") {
+        if let Ok(p) = std::env::var("PCMMX_DUMP_VRAM") {
             let _ = std::fs::write(p, &m.bus.dev.vga.vram);
         }
-        if std::env::var("PC5X86_DUMP_REGS").is_ok() {
+        if std::env::var("PCMMX_DUMP_REGS").is_ok() {
             let v = &m.bus.dev.vga;
             eprintln!("misc {:02X} seq {:02X?} gc {:02X?} attr {:02X?} crtc {:02X?} ext {:02X?} sx {:02X?}", v.misc, &v.seq[..5], &v.gc[..9], &v.attr[..21], &v.crtc[..0x19], &v.crtc[0x30..0x70], &v.seq[8..0x20]);
         }
-        if let Ok(p) = std::env::var("PC5X86_DUMP_RAM") {
+        if let Ok(p) = std::env::var("PCMMX_DUMP_RAM") {
             let _ = std::fs::write(p, &m.bus.ram);
         }
         if args.dump_text {
@@ -420,9 +418,9 @@ fn main() {
         if let Some(p) = &args.wav {
             save_wav(&recorded, p);
         }
-        // debugging: PC5X86_REALTIME=seconds goes on in real time, the way
+        // debugging: PCMMX_REALTIME=seconds goes on in real time, the way
         // the window does it, and reports gaps in the sound
-        if let Some(s) = std::env::var("PC5X86_REALTIME").ok().and_then(|v| v.parse().ok()) {
+        if let Some(s) = std::env::var("PCMMX_REALTIME").ok().and_then(|v| v.parse().ok()) {
             m = real_time(m, s);
         }
         m.power_off();
@@ -433,20 +431,104 @@ fn main() {
     frontend::run(m, cfg, cfg_path, base);
     #[cfg(not(feature = "gui"))]
     {
-        eprintln!("pc5x86: built without window support; use --headless");
+        eprintln!("pcmmx: built without window support; use --headless");
         let _ = (cfg, cfg_path, base);
+    }
+}
+
+/// Scan codes of a `--type` text, one entry per key press; `{name}` is a
+/// special key, e.g. {esc}, {ctrl+esc}, {alt+c}.
+fn key_presses(txt: &str) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut rest = txt;
+    while let Some(ch) = rest.chars().next() {
+        match rest.find('}').filter(|_| ch == '{') {
+            Some(end) => {
+                out.push(special_key(&rest[1..end]));
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push(keymap::type_char(ch));
+                rest = &rest[ch.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
+/// Test mode: the machine stands still between commands on standard input.
+///
+/// run SECONDS | type TEXT (^ = Enter) | mouse DX,DY[,BUTTONS] |
+/// cd FILE | floppy FILE | eject | shot FILE | text | wav FILE (the sound since
+/// the previous wav) | reset | state | quit
+fn interactive(m: &mut Machine) {
+    let sound = std::cell::RefCell::new(Vec::new());
+    let run = |m: &mut Machine, secs: f64| {
+        let end = m.now() + (secs * 1e9) as u64;
+        while m.now() < end && !m.bios.power_off_request {
+            m.run_until(m.now() + 10_000_000);
+            m.periodic_host();
+            sound.borrow_mut().append(&mut m.bus.dev.audio);
+        }
+    };
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        let (cmd, arg) = line.split_once(' ').unwrap_or((&line, ""));
+        let path = std::path::Path::new(arg);
+        let mut result = Ok(());
+        match cmd {
+            "run" => run(m, arg.parse().unwrap_or(1.0)),
+            "type" => {
+                for codes in key_presses(&arg.replace('^', "\n")) {
+                    m.key_codes(&codes);
+                    run(m, 0.06);
+                }
+            }
+            "mouse" => {
+                let f: Vec<f64> = arg.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                let n = |i: usize| f.get(i).copied().unwrap_or(0.0);
+                m.mouse_relative(n(0), n(1), n(2) as u8);
+                run(m, 0.05);
+            }
+            "cd" => result = m.insert_cd(path),
+            "floppy" => result = m.insert_floppy(path),
+            "eject" => m.eject_cd(),
+            "shot" => save_ppm(m, path),
+            "text" => print!("{}", m.screen_text()),
+            "wav" => save_wav(&std::mem::take(&mut *sound.borrow_mut()), path),
+            "reset" => m.reset(true),
+            "state" => {
+                // where the processor is: registers and code bytes
+                let c = &m.cpu;
+                let lin = c.seg[cpu::CS].base.wrapping_add(c.eip);
+                let mut code = [0u8; 48];
+                pcmmx::bios::rd_block(c, &mut m.bus, lin.wrapping_sub(16), &mut code);
+                let sel: Vec<String> = c.seg.iter().map(|s| format!("{:04X}", s.sel)).collect();
+                println!("{:04X}:{:08X} lin {lin:08X} cpl {} flags {:08X} halted {} es,cs,ss,ds,fs,gs {}", c.seg[cpu::CS].sel, c.eip, c.cpl, c.get_flags(), c.halted, sel.join(" "));
+                println!("eax,ecx,edx,ebx,esp,ebp,esi,edi {:08X?}", c.r);
+                println!("code -16 {code:02X?}");
+            }
+            "quit" => return,
+            _ => eprintln!("unknown command: {line}"),
+        }
+        if let Err(e) = result {
+            eprintln!("{arg}: {e}");
+        }
+        println!("ok {:.2}{}", m.now() as f64 / 1e9, if m.bios.power_off_request { " (off)" } else { "" });
+        if m.bios.power_off_request {
+            return;
+        }
     }
 }
 
 fn real_time(m: Machine, seconds: u64) -> Machine {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
-    let player = Arc::new(Mutex::new(pc5x86::resample::Player::new(44_100.0, 48_000.0)));
+    let player = Arc::new(Mutex::new(pcmmx::resample::Player::new(44_100.0, 48_000.0)));
     let queue = player.clone();
-    let sfx = Arc::new(Mutex::new(pc5x86::sfx::Sfx::new()));
-    let mut runner = pc5x86::runner::Runner::start(m, sfx, move |s| queue.lock().unwrap().push(s));
+    let sfx = Arc::new(Mutex::new(pcmmx::sfx::Sfx::new()));
+    let mut runner = pcmmx::runner::Runner::start(m, sfx, move |s| queue.lock().unwrap().push(s));
     let begun = Instant::now();
-    let mut frame = pc5x86::dev::vga::Frame { width: 0, height: 0, pixels: Vec::new(), blank: false, standby: false, text: true };
+    let mut frame = pcmmx::dev::vga::Frame { width: 0, height: 0, pixels: Vec::new(), blank: false, standby: false, text: true };
     let (mut played, mut lowest, mut wait) = (0u64, usize::MAX, Duration::ZERO);
     let mut icount = runner.machine().cpu.icount;
     for second in 1..=seconds {
@@ -482,7 +564,7 @@ fn real_time(m: Machine, seconds: u64) -> Machine {
 }
 
 /// The PC to switch on, reserved for this process. The user chooses it in the
-/// start window, unless the command line or `PC5X86_HOME` names it. None
+/// start window, unless the command line or `PCMMX_HOME` names it. None
 /// when the user does not want to start a PC, or when it goes on in another
 /// process.
 #[cfg(feature = "gui")]
@@ -493,11 +575,11 @@ fn pick_pc(args: &Args) -> Option<(PathBuf, profile::PcLock)> {
     {
         return None;
     }
-    let named = match (&args.pc, std::env::var_os("PC5X86_HOME")) {
+    let named = match (&args.pc, std::env::var_os("PCMMX_HOME")) {
         (Some(what), _) => match profile::find(what) {
             Some(dir) => Some(dir),
             None => {
-                eprintln!("pc5x86: there is no PC \"{what}\"");
+                eprintln!("pcmmx: there is no PC \"{what}\"");
                 std::process::exit(1);
             }
         },
@@ -510,7 +592,7 @@ fn pick_pc(args: &Args) -> Option<(PathBuf, profile::PcLock)> {
     };
     if let Some(dir) = named {
         let Some(l) = profile::lock(&dir) else {
-            rfd::MessageDialog::new().set_title("PC-5x86").set_description(format!("This PC is already open:\n{}", dir.display())).show();
+            rfd::MessageDialog::new().set_title("PC-MMX").set_description(format!("This PC is already open:\n{}", dir.display())).show();
             return None;
         };
         if args.pc.is_some() {
@@ -537,7 +619,7 @@ fn pick_pc(args: &Args) -> Option<(PathBuf, profile::PcLock)> {
             let rest = std::env::args_os().skip(1).filter(|a| a != "--new-pc");
             match std::process::Command::new(&exe).args(rest).arg("--pc").arg(&dir).spawn() {
                 Ok(_) => return None,
-                Err(e) => eprintln!("pc5x86: {}: {e}", exe.display()),
+                Err(e) => eprintln!("pcmmx: {}: {e}", exe.display()),
             }
             return profile::lock(&dir).map(|l| (dir, l));
         }
@@ -554,7 +636,7 @@ fn machine_app() -> Option<PathBuf> {
         return None;
     }
     let exe = std::env::current_exe().ok()?;
-    let p = exe.parent()?.parent()?.join("Helpers/PC-5x86 Machine.app/Contents/MacOS/pc5x86");
+    let p = exe.parent()?.parent()?.join("Helpers/PC-MMX Machine.app/Contents/MacOS/pcmmx");
     p.is_file().then_some(p)
 }
 

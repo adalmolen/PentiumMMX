@@ -1,5 +1,6 @@
 //! CD-ROM images: `.iso` (2048-byte sectors) and `.cue` sheets with `.bin`
-//! (raw 2352-byte sectors, data and audio tracks) or `.wav` audio tracks.
+//! (raw 2352-byte sectors, data and audio tracks) or `.wav` audio tracks, and
+//! CloneCD images (`.ccd` with a raw `.img` next to it).
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -63,7 +64,61 @@ fn wav_data_offset(f: &mut File) -> u64 {
 impl CdImage {
     pub fn open(path: &Path) -> std::io::Result<CdImage> {
         let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-        if ext == "cue" { Self::open_cue(path) } else { Self::open_iso(path) }
+        match ext.as_str() {
+            "cue" => Self::open_cue(path),
+            "ccd" => Self::open_ccd(path),
+            // the big half of a CloneCD image was chosen
+            "img" if path.with_extension("ccd").is_file() => Self::open_ccd(&path.with_extension("ccd")),
+            _ => Self::open_iso(path),
+        }
+    }
+
+    /// CloneCD control file: the table of contents as `[Entry n]` sections.
+    fn open_ccd(path: &Path) -> std::io::Result<CdImage> {
+        let text = std::fs::read_to_string(path)?;
+        let img = ["img", "IMG", "Img"].iter().map(|e| path.with_extension(e)).find(|p| p.exists());
+        let f = File::open(img.ok_or_else(|| std::io::Error::other("the .img file of this .ccd is missing"))?)?;
+        let frames = (f.metadata()?.len() / 2352) as u32;
+        // (track, control, start)
+        let mut toc: Vec<(u8, u32, u32)> = Vec::new();
+        let (mut point, mut control) = (0, 0);
+        for line in text.lines() {
+            let Some((k, v)) = line.trim().split_once('=') else { continue };
+            let v = v.trim();
+            let n = match v.strip_prefix("0x") {
+                Some(h) => i64::from_str_radix(h, 16),
+                None => v.parse(),
+            };
+            let Ok(n) = n else { continue };
+            match k.trim().to_ascii_lowercase().as_str() {
+                "point" => point = n,
+                "control" => control = n,
+                "plba" if (1..=99).contains(&point) && n >= 0 => toc.push((point as u8, control as u32, n as u32)),
+                _ => {}
+            }
+        }
+        toc.sort();
+        let mut tracks: Vec<Track> = Vec::new();
+        for (i, &(number, control, start)) in toc.iter().enumerate() {
+            let end = toc.get(i + 1).map_or(frames, |t| t.2).min(frames);
+            if start < end {
+                let offset = start as u64 * 2352;
+                let kind = if control & 4 != 0 { TrackKind::Mode1_2352 } else { TrackKind::Audio };
+                tracks.push(Track { number, kind, start, length: end - start, file: 0, offset, sector_size: 2352 });
+            }
+        }
+        if tracks.is_empty() {
+            return Err(std::io::Error::other("no tracks in the .ccd file"));
+        }
+        let mut cd = CdImage { path: path.to_path_buf(), files: vec![f], tracks, total: frames };
+        // the sector header tells mode 1 from mode 2
+        for i in 0..cd.tracks.len() {
+            let mut b = [0u8; 2352];
+            if cd.tracks[i].kind != TrackKind::Audio && cd.read_raw(cd.tracks[i].start, &mut b) && b[15] == 2 {
+                cd.tracks[i].kind = TrackKind::Mode2_2352;
+            }
+        }
+        Ok(cd)
     }
 
     fn open_iso(path: &Path) -> std::io::Result<CdImage> {

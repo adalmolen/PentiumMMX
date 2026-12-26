@@ -1,6 +1,6 @@
-# PC-5x86: a mid-1990s 486 PC as an application
+# PC-MMX: a mid-1990s 486 PC as an application
 
-PC-5x86 recreates a fictional mid-1990s midi-tower PC with an AMD Am5x86-133
+PC-MMX recreates a fictional mid-1990s midi-tower PC with an AMD Am5x86-133
 processor, 8 MB of memory (2 to 64 MB in the settings), a 512 MB hard disk, an S3 Trio64 PCI video card,
 a Sound Blaster 16, a 4x CD-ROM drive, a 3½" diskette drive, a mouse and a
 network card. It comes with its own 17" SVGA monitor on the screen, a beige
@@ -19,19 +19,19 @@ network are all written from scratch.
 There is nothing to install or build.
 
 * **macOS** (Apple Silicon and Intel, macOS 11 or newer): unzip
-  `pc5x86-macos-universal.zip` and drag **PC-5x86** to Applications. The app
+  `pcmmx-macos-universal.zip` and drag **PC-MMX** to Applications. The app
   is not registered with Apple, so the first time macOS will not simply open
   it. Right-click (or Control-click) the app, choose **Open** and then
   **Open** again. If that does not work, go to System Settings > Privacy &
   Security and click **Open Anyway**. After that it starts with a normal
   double-click.
-* **Windows** (10 and 11, 64-bit): unzip `pc5x86-windows-x64.zip` and
-  double-click `pc5x86.exe`. If Windows SmartScreen shows a warning, click
+* **Windows** (10 and 11, 64-bit): unzip `pcmmx-windows-x64.zip` and
+  double-click `pcmmx.exe`. If Windows SmartScreen shows a warning, click
   **More info** and then **Run anyway**. The first time you switch the
-  network on, Windows Firewall may ask whether PC-5x86 may use the network:
+  network on, Windows Firewall may ask whether PC-MMX may use the network:
   allow it.
 * **Linux** (x86_64 or ARM64, any distribution from about 2014 onwards):
-  unpack `pc5x86-linux-x86_64.tar.gz` (or `-arm64`) and run `./pc5x86`. It
+  unpack `pcmmx-linux-x86_64.tar.gz` (or `-arm64`) and run `./pcmmx`. It
   works with X11 and Wayland (mouse capture needs X11 or XWayland). Sound
   uses ALSA (present on virtually every desktop, also with PulseAudio or
   PipeWire).
@@ -103,7 +103,7 @@ You can resize the window; the proportions stay correct.
 
 ## The mouse
 
-PC-5x86 has two ways to use your mouse:
+PC-MMX has two ways to use your mouse:
 
 * **Hover mode** (DOS programs that use the built-in mouse driver): as soon
   as your mouse is over the monitor's picture, it is the PC's mouse. You do
@@ -125,7 +125,7 @@ quick POST on or off, and load the defaults. **F10** saves and restarts,
 
 ## Where everything is
 
-When you start PC-5x86, a window lists your PCs. Choose one and press
+When you start PC-MMX, a window lists your PCs. Choose one and press
 **Enter** (or double-click it) to open it, or choose **New PC** to make
 another. The first time there is nothing to open yet, so you start with a
 new PC.
@@ -140,31 +140,31 @@ example:
 
 The name also appears in the window title.
 
-You can have several PCs open at the same time: start PC-5x86 again, or
+You can have several PCs open at the same time: start PC-MMX again, or
 choose **Open or set up another PC...** in the F12 menu. A PC that is
 already open is marked in the list and cannot be opened a second time.
 
 The list shows every folder in your home folder that contains a
-`pc5x86.toml`. A PC you do not want any more disappears from the list when
+`pcmmx.toml`. A PC you do not want any more disappears from the list when
 you delete or move its folder.
 
-If you used PC-5x86 before this version, your existing `PC5x86` folder is
+If you used PC-MMX before this version, your existing `PCMMX` folder is
 kept: the window then first asks for a name and renames the folder (press
 Esc to keep it as it is).
 
 The PC's folder contains:
 
-* `pc5x86.toml`: the settings (see below).
+* `pcmmx.toml`: the settings (see below).
 * `hdd-c.img`: hard disk C: (512 MB). Created empty.
 * `cmos.bin`: the BIOS Setup settings.
-* `pc5x86.lock`: an empty file that shows whether the PC is open.
+* `pcmmx.lock`: an empty file that shows whether the PC is open.
 * `HOST`: this folder is hard disk **D:** in DOS.
 * `floppies` and `cdroms`: the default folders for diskette and CD images.
 
 The PC used last is remembered in `current-pc.txt` in
-`~/Library/Application Support/PC-5x86` (macOS), `%APPDATA%\PC-5x86`
-(Windows) or `~/.config/pc5x86` (Linux). To use a different folder for one
-start, set the environment variable `PC5X86_HOME`.
+`~/Library/Application Support/PC-MMX` (macOS), `%APPDATA%\PC-MMX`
+(Windows) or `~/.config/pcmmx` (Linux). To use a different folder for one
+start, set the environment variable `PCMMX_HOME`.
 
 ## Step by step
 
@@ -175,7 +175,7 @@ your own installation diskettes as image files (`.img`, `.ima` or `.vfd`,
 three 1.44 MB diskettes).
 
 1. Put the images in the `floppies` folder.
-2. Start PC-5x86, click the diskette drive and choose **Disk 1**.
+2. Start PC-MMX, click the diskette drive and choose **Disk 1**.
 3. Click the RESET button. The PC boots from the diskette and Setup starts.
 4. Choose to configure the unallocated disk space. Setup partitions C:,
    restarts (press Enter) and formats the full 512 MB.
@@ -278,7 +278,7 @@ sits behind a small router of its own:
 * **Windows 95**: add the "NE2000 Compatible" adapter (I/O 300h, IRQ 10)
   with TCP/IP and "Obtain an IP address automatically".
 
-Ping works to every address (the answers are generated by PC-5x86 when the
+Ping works to every address (the answers are generated by PC-MMX when the
 address is reachable). Incoming connections can be forwarded with
 `port_forward` in the settings, for example `port_forward = ["tcp:2121:21"]`
 forwards port 2121 on your computer to the FTP server in the PC.
@@ -319,12 +319,12 @@ land on the desktop; close and reopen the prompt if that happens.
   folder (D:) now") and when quitting.
 * A file on your computer is only deleted if DOS deletes it and it has not
   been changed on your computer since the start.
-* Files you put in `HOST` while PC-5x86 is running show up after a cold
+* Files you put in `HOST` while PC-MMX is running show up after a cold
   boot (reset button, or off and on).
 * D: is as large as its contents plus 64 MB of free space (at most 2 GB).
 * To make D: read-only, set `host_write_back = false`.
 
-## Settings (`pc5x86.toml`)
+## Settings (`pcmmx.toml`)
 
 | Setting | Meaning | Default |
 |---|---|---|
@@ -353,19 +353,19 @@ settings and the chosen images are saved when you quit.
 ## Starting from the command line
 
 ```
-pc5x86                          normal start
-pc5x86 game.img                 with game.img in drive A:
-pc5x86 win95.iso                with a CD in the CD-ROM drive
-pc5x86 --hdd other.img          a different hard disk image for C:
-pc5x86 --host-dir ~/dosgames    a different folder as D:
-pc5x86 --no-host                without D:
-pc5x86 --network                with the network on
-pc5x86 --boot a|c|cd            boot only from this drive
-pc5x86 --config file.toml       a different settings file
-pc5x86 --memory 16              16 MB of memory for this start
-pc5x86 --new-pc                 set up another PC
-pc5x86 --pc "Retro 486"         open this PC without asking
-pc5x86 --help                   all options
+pcmmx                          normal start
+pcmmx game.img                 with game.img in drive A:
+pcmmx win95.iso                with a CD in the CD-ROM drive
+pcmmx --hdd other.img          a different hard disk image for C:
+pcmmx --host-dir ~/dosgames    a different folder as D:
+pcmmx --no-host                without D:
+pcmmx --network                with the network on
+pcmmx --boot a|c|cd            boot only from this drive
+pcmmx --config file.toml       a different settings file
+pcmmx --memory 16              16 MB of memory for this start
+pcmmx --new-pc                 set up another PC
+pcmmx --pc "Retro 486"         open this PC without asking
+pcmmx --help                   all options
 ```
 
 For testing there is a headless mode: `--headless --seconds N` runs without
@@ -374,13 +374,13 @@ a window, `--type "SECONDS:TEXT"` types text (`^` is Enter, `{esc}`,
 "SECONDS:DX,DY,BUTTONS"` moves the mouse, `--screenshot file.ppm`,
 `--dump-text` and `--wav file.wav` save the result, `--fast` skips the
 authentic disk delays and `--trace` prints diagnostics. The environment
-variables `PC5X86_TRACE_INT10`, `_INT13`, `_INT33`, `_ROM`, `_NET`, `_FDC`,
-`_IRQ`, `_FPU`, `_SB` and `_S3CMD` print more; `PC5X86_SHOTS=prefix:from:every`
-saves a screenshot every few seconds of emulated time, `PC5X86_TRACE_IO=SECONDS`
-prints all port I/O from that moment and `PC5X86_CLOCK=UNIX_SECONDS` fixes the
+variables `PCMMX_TRACE_INT10`, `_INT13`, `_INT33`, `_ROM`, `_NET`, `_FDC`,
+`_IRQ`, `_FPU`, `_SB` and `_S3CMD` print more; `PCMMX_SHOTS=prefix:from:every`
+saves a screenshot every few seconds of emulated time, `PCMMX_TRACE_IO=SECONDS`
+prints all port I/O from that moment and `PCMMX_CLOCK=UNIX_SECONDS` fixes the
 real-time clock so that runs repeat exactly. At the end of a headless run
-`PC5X86_DUMP_RAM=file` and `PC5X86_DUMP_VRAM=file` save memory and
-`PC5X86_DUMP_REGS=1` prints the video registers.
+`PCMMX_DUMP_RAM=file` and `PCMMX_DUMP_VRAM=file` save memory and
+`PCMMX_DUMP_REGS=1` prints the video registers.
 
 ## Building it yourself (not needed)
 
@@ -390,8 +390,8 @@ You need Rust (https://rustup.rs). Then:
 cargo build --release
 ```
 
-The program is then in `target/release/pc5x86` (Windows:
-`target\release\pc5x86.exe`).
+The program is then in `target/release/pcmmx` (Windows:
+`target\release\pcmmx.exe`).
 
 * **Windows**: installing Rust with rustup is enough (choose the default
   MSVC toolchain with the Visual Studio Build Tools).
@@ -421,20 +421,20 @@ The only external libraries are minifb (window, a patched copy in
 
 ## Contributing
 
-PC-5x86 is open source and contributions are welcome: bug reports, code and
+PC-MMX is open source and contributions are welcome: bug reports, code and
 documentation. Read `CONTRIBUTING.md` first. All changes go through a pull
-request to the `main` branch at https://github.com/adalmolen/pc5x86.
+request to the `main` branch at https://github.com/adalmolen/pcmmx.
 
 ## Licenses
 
-* This emulator: Copyright (C) 2026 The PC-5x86 authors. Licensed under the
+* This emulator: Copyright (C) 2026 The PC-MMX authors. Licensed under the
   GNU General Public License v3.0 (GPL-3.0), see `LICENSE`. It comes without
-  any warranty. The source code is at https://github.com/adalmolen/pc5x86.
+  any warranty. The source code is at https://github.com/adalmolen/pcmmx.
 * Video card fonts: from SeaBIOS (vgasrc/vgafonts.c, LGPL), originally based
   on the fntcol16 collection by Joseph Gil.
 * Libraries: see `THIRD_PARTY.md`.
 * All product names mentioned (AMD, Am5x86, S3, Trio64, Sound Blaster,
   Creative, NE2000, Microsoft, MS-DOS, Windows and others) are trademarks of
-  their respective owners. The PC-5x86 is a fictional machine; this is an
+  their respective owners. The PC-MMX is a fictional machine; this is an
   independent, non-commercial hobby project not affiliated with any of
   them.

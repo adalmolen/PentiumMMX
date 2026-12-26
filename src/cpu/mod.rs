@@ -1,9 +1,11 @@
-//! AMD Am5x86 (80486 class) CPU core.
+//! Pentium MMX (P55C) CPU core.
 //!
-//! An interpreter for the complete 486 instruction set: real mode,
+//! An interpreter for the complete Pentium MMX instruction set: real mode,
 //! 16 and 32-bit protected mode, paging with a TLB, virtual-8086 mode,
-//! task switching, the I/O permission bitmap, debug registers and the
-//! built-in x87 FPU (see [`fpu`]).
+//! task switching, the I/O permission bitmap, debug registers, the
+//! Pentium extensions (4 MB pages, virtual-8086 mode extensions, time stamp
+//! counter, model specific registers), the built-in x87 FPU (see [`fpu`])
+//! and MMX (see [`mmx`]).
 //!
 //! The BIOS calls into the emulator with an `OUT` to a private port
 //! (see [`TRAP_PORT`]); this works identically in real mode, in
@@ -14,6 +16,7 @@ pub mod alu;
 pub mod f80;
 pub mod exec;
 pub mod fpu;
+pub mod mmx;
 pub mod system;
 
 use crate::bus::Bus;
@@ -33,6 +36,8 @@ pub const NT: u32 = 1 << 14;
 pub const RF: u32 = 1 << 16;
 pub const VM: u32 = 1 << 17;
 pub const AC: u32 = 1 << 18;
+pub const VIF: u32 = 1 << 19;
+pub const VIP: u32 = 1 << 20;
 pub const ID: u32 = 1 << 21;
 /// Arithmetic flags.
 pub const ARITH: u32 = CF | PF | AF | ZF | SF | OF;
@@ -64,6 +69,21 @@ pub const CR0_AM: u32 = 1 << 18;
 pub const CR0_NW: u32 = 1 << 29;
 pub const CR0_CD: u32 = 1 << 30;
 pub const CR0_PG: u32 = 1 << 31;
+
+pub const CR4_VME: u32 = 1;
+pub const CR4_PVI: u32 = 2;
+pub const CR4_TSD: u32 = 4;
+pub const CR4_DE: u32 = 8;
+pub const CR4_PSE: u32 = 0x10;
+pub const CR4_PCE: u32 = 0x100;
+/// The bits of CR4 this processor has (MCE is accepted: machine checks
+/// never happen).
+pub const CR4_ALL: u32 = CR4_VME | CR4_PVI | CR4_TSD | CR4_DE | CR4_PSE | 0x40 | CR4_PCE;
+
+/// Family 5, model 4 (P55C), stepping 3.
+pub const SIGNATURE: u32 = 0x0543;
+/// FPU, VME, DE, PSE, TSC, MSR, MCE, CX8 and MMX.
+pub const FEATURES: u32 = 0x0080_01BF;
 
 /// Private I/O port used by the BIOS ROM to call high level services:
 /// `OUT 0E7h,AL` followed by `JMP $+3` and the service number.
@@ -202,6 +222,11 @@ pub struct Cpu {
     pub cr0: u32,
     pub cr2: u32,
     pub cr3: u32,
+    pub cr4: u32,
+    /// time stamp counter minus `cycles`
+    pub tsc_offset: u64,
+    /// performance monitoring: CESR, CTR0, CTR1 (they only hold what is written)
+    pub(crate) perf: [u64; 3],
     pub dr: [u32; 8],
     pub tr_regs: [u32; 8],
     pub gdtr_base: u32,
@@ -253,6 +278,12 @@ impl Default for Cpu {
     }
 }
 
+/// Physical address in the 4 MB page of a directory entry.
+#[inline]
+fn large_base(pde: u32, lin: u32) -> u32 {
+    (pde & 0xFFC0_0000) | (lin & 0x003F_FFFF)
+}
+
 static PARITY: [u8; 256] = {
     let mut t = [0u8; 256];
     let mut i = 0;
@@ -278,6 +309,9 @@ impl Cpu {
             cr0: 0,
             cr2: 0,
             cr3: 0,
+            cr4: 0,
+            tsc_offset: 0,
+            perf: [0; 3],
             dr: [0; 8],
             tr_regs: [0; 8],
             gdtr_base: 0,
@@ -320,8 +354,7 @@ impl Cpu {
     /// Processor reset: CS:EIP = F000:FFF0 with CS base FFFF0000.
     pub fn reset(&mut self) {
         self.r = [0; 8];
-        self.r[EDX] = 0x0000_0045; // family 4, model 0 (Am5x86 reset signature 0x4F4 in later steppings)
-        self.r[EDX] = 0x0000_04F4;
+        self.r[EDX] = SIGNATURE;
         for s in self.seg.iter_mut() {
             *s = Seg::real(0);
         }
@@ -331,6 +364,9 @@ impl Cpu {
         self.cr0 = CR0_ET | CR0_CD | CR0_NW;
         self.cr2 = 0;
         self.cr3 = 0;
+        self.cr4 = 0;
+        self.tsc_offset = 0u64.wrapping_sub(self.cycles);
+        self.perf = [0; 3];
         self.dr = [0; 8];
         self.dr[6] = 0xFFFF_0FF0;
         self.dr[7] = 0x400;
@@ -421,13 +457,13 @@ impl Cpu {
 
     /// Value of EFLAGS as seen by PUSHF (RF and VM are never pushed).
     pub fn get_flags(&self) -> u32 {
-        (self.eflags & 0x0024_7FD5) | 2
+        (self.eflags & 0x003C_7FD5) | 2
     }
 
     /// Load FLAGS/EFLAGS from a POPF/IRET-like source with the usual
     /// privilege rules. `mask` selects the bits that may change.
     pub fn set_flags_masked(&mut self, v: u32, mask: u32) {
-        let mask = mask & 0x0024_7FD5;
+        let mask = mask & 0x003C_7FD5;
         self.eflags = (self.eflags & !mask) | (v & mask) | 2;
     }
 
@@ -461,6 +497,11 @@ impl Cpu {
     }
 
     pub fn invlpg(&mut self, lin: u32) {
+        if self.cr4 & CR4_PSE != 0 {
+            // the address may be anywhere in a 4 MB page
+            self.flush_tlb();
+            return;
+        }
         let i = ((lin >> 12) as usize) & (TLB_SIZE - 1);
         self.tlb[i].tag = 0;
         self.fetch_page = u32::MAX;
@@ -519,8 +560,10 @@ impl Cpu {
             self.cr2 = lin;
             return Err(Fault { vector: 14, error: Some(errbase) });
         }
-        let pte_addr = (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC);
-        let pte = bus.read_phys32(pte_addr & a20mask);
+        // a 4 MB page: the directory entry does the work of the table entry
+        let large = self.large_page(pde);
+        let pte_addr = if large { pde_addr } else { (pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC) };
+        let pte = if large { pde } else { bus.read_phys32(pte_addr & a20mask) };
         if pte & 1 == 0 {
             self.cr2 = lin;
             return Err(Fault { vector: 14, error: Some(errbase) });
@@ -535,7 +578,7 @@ impl Cpu {
             return Err(Fault { vector: 14, error: Some(errbase | 1) });
         }
         // accessed / dirty bits
-        if pde & 0x20 == 0 {
+        if pde & 0x20 == 0 && !large {
             bus.write_phys32(pde_addr & a20mask, pde | 0x20);
         }
         let mut npte = pte | 0x20;
@@ -556,7 +599,7 @@ impl Cpu {
                 perm |= 8;
             }
         }
-        let phys = (pte & 0xFFFF_F000) & a20mask;
+        let phys = if large { large_base(pte, lin) & 0xFFFF_F000 } else { pte & 0xFFFF_F000 } & a20mask;
         if bus.is_ram_page(phys) {
             perm |= 16;
         }
@@ -564,7 +607,11 @@ impl Cpu {
         Ok(phys | (lin & 0xFFF))
     }
 
-    /// Translate without side effects or faults (debugger / BIOS use).
+    #[inline]
+    fn large_page(&self, pde: u32) -> bool {
+        pde & 0x80 != 0 && self.cr4 & CR4_PSE != 0
+    }
+
     /// Debug: raw PTE for a linear address (0xFFFFFFFF if the PDE is not present).
     pub fn peek_pte(&self, bus: &mut Bus, lin: u32) -> u32 {
         if !self.paging {
@@ -573,6 +620,9 @@ impl Cpu {
         let pde = bus.read_phys32((self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC));
         if pde & 1 == 0 {
             return 0xFFFF_FFFF;
+        }
+        if self.large_page(pde) {
+            return pde;
         }
         bus.read_phys32((pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC))
     }
@@ -590,6 +640,12 @@ impl Cpu {
         if pde & 1 == 0 {
             return None;
         }
+        if self.large_page(pde) {
+            if pde & 0x60 != 0x60 {
+                bus.write_phys32(pde_addr, pde | 0x60);
+            }
+            return Some(large_base(pde, lin) & a20mask);
+        }
         let pte_addr = ((pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC)) & a20mask;
         let pte = bus.read_phys32(pte_addr);
         if pte & 1 == 0 {
@@ -604,6 +660,7 @@ impl Cpu {
         Some(((pte & 0xFFFF_F000) | (lin & 0xFFF)) & a20mask)
     }
 
+    /// Translate without side effects or faults (debugger / BIOS use).
     pub fn peek_translate(&self, bus: &mut Bus, lin: u32) -> Option<u32> {
         let a20mask = if bus.a20 { 0xFFFF_FFFF } else { 0xFFEF_FFFF };
         if !self.paging {
@@ -612,6 +669,9 @@ impl Cpu {
         let pde = bus.read_phys32(((self.cr3 & 0xFFFF_F000) | ((lin >> 20) & 0xFFC)) & a20mask);
         if pde & 1 == 0 {
             return None;
+        }
+        if self.large_page(pde) {
+            return Some(large_base(pde, lin) & a20mask);
         }
         let pte = bus.read_phys32(((pde & 0xFFFF_F000) | ((lin >> 10) & 0xFFC)) & a20mask);
         if pte & 1 == 0 {
@@ -711,7 +771,7 @@ impl Cpu {
     }
 
     #[inline]
-    fn align_check(&self, lin: u32, len: u32) -> R<()> {
+    pub(crate) fn align_check(&self, lin: u32, len: u32) -> R<()> {
         if self.cpl == 3 && self.eflags & AC != 0 && self.cr0 & CR0_AM != 0 && lin & (len - 1) != 0 {
             return Err(Fault { vector: 17, error: Some(0) });
         }
@@ -1000,6 +1060,8 @@ impl Cpu {
         self.eip_start = self.eip;
         self.esp_start = self.r[ESP];
         self.inhibit = false;
+        #[cfg(feature = "history")]
+        self.history_record(bus);
         let tf = self.eflags & TF != 0;
         let r = self.exec(bus);
         self.icount += 1;
@@ -1035,6 +1097,8 @@ impl Cpu {
     pub fn exception(&mut self, bus: &mut Bus, f: Fault) -> bool {
         let contributory = |v: u8| matches!(v, 0 | 10 | 11 | 12 | 13);
         let mut f = f;
+        #[cfg(feature = "history")]
+        self.history_fault(bus, f);
         loop {
             if self.in_fault >= 3 {
                 self.in_fault = 0;
@@ -1067,6 +1131,86 @@ impl Cpu {
                     self.eip = self.eip_start;
                 }
             }
+        }
+    }
+}
+
+/// Debugging (cargo feature `history`): keeps the last instructions and
+/// writes them to `PCMMX_HISTORY=file` when the exception named by
+/// `PCMMX_HISTORY_AT=vector:address` happens (address: CR2 for vector 14,
+/// otherwise EIP; hexadecimal). One line per instruction: linear address,
+/// CS, 16/32 bit, registers and code bytes, for tools/history.py.
+#[cfg(feature = "history")]
+mod history {
+    use super::*;
+    use std::cell::RefCell;
+
+    const LEN: usize = 1 << 21;
+    #[derive(Clone, Copy, Default)]
+    pub struct Rec {
+        r: [u32; 8],
+        sel: [u16; 6],
+        lin: u32,
+        big: bool,
+        fl: u32,
+        code: [u8; 12],
+    }
+    thread_local! {
+        static RING: RefCell<(Vec<Rec>, usize)> = RefCell::new((vec![Rec::default(); LEN], 0));
+        static AT: Option<(u8, u32)> = std::env::var("PCMMX_HISTORY_AT").ok().and_then(|s| {
+            let (v, a) = s.split_once(':')?;
+            Some((u8::from_str_radix(v, 16).ok()?, u32::from_str_radix(a, 16).ok()?))
+        });
+    }
+
+    impl Cpu {
+        pub(super) fn history_record(&mut self, bus: &mut Bus) {
+            if AT.with(|a| a.is_none()) {
+                return;
+            }
+            let lin = self.seg[CS].base.wrapping_add(self.eip);
+            let mut code = [0u8; 12];
+            if let Some(p) = self.peek_translate(bus, lin) {
+                for (i, b) in code.iter_mut().enumerate() {
+                    if (p & 0xFFF) + (i as u32) < 0x1000 && p < 0xA0000 || p >= 0x10_0000 && p < bus.ram.len() as u32 - 16 {
+                        *b = bus.ram[p as usize + i];
+                    }
+                }
+            }
+            let mut sel = [0u16; 6];
+            for (i, s) in sel.iter_mut().enumerate() {
+                *s = self.seg[i].sel;
+            }
+            let rec = Rec { r: self.r, sel, lin, big: self.seg[CS].big(), fl: self.eflags, code };
+            RING.with(|h| {
+                let h = &mut *h.borrow_mut();
+                h.0[h.1 & (LEN - 1)] = rec;
+                h.1 += 1;
+            });
+        }
+
+        pub(super) fn history_fault(&mut self, _bus: &mut Bus, f: Fault) {
+            use std::io::Write;
+            let at = AT.with(|a| *a);
+            let addr = if f.vector == 14 { self.cr2 } else { self.eip_start };
+            if at != Some((f.vector, addr)) {
+                return;
+            }
+            let Ok(p) = std::env::var("PCMMX_HISTORY") else { return };
+            let mut o = std::io::BufWriter::new(std::fs::File::create(p).expect("history file"));
+            RING.with(|h| {
+                let h = h.borrow();
+                for n in h.1.saturating_sub(LEN)..h.1 {
+                    let e = &h.0[n & (LEN - 1)];
+                    let _ = write!(o, "{:08x} {} {:08x}", e.lin, if e.big { 32 } else { 16 }, e.fl);
+                    e.r.iter().for_each(|v| { let _ = write!(o, " {v:08x}"); });
+                    e.sel.iter().for_each(|v| { let _ = write!(o, " {v:04x}"); });
+                    let _ = write!(o, " ");
+                    e.code.iter().for_each(|v| { let _ = write!(o, "{v:02x}"); });
+                    let _ = writeln!(o);
+                }
+            });
+            eprintln!("history written at fault {:02X} {addr:08X}", f.vector);
         }
     }
 }

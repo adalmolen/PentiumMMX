@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 const W: usize = 960;
 const H: usize = 600;
-const MEMORY: [u32; 6] = [2, 4, 8, 16, 32, 64];
+const MEMORY: [u32; 5] = [16, 32, 64, 128, 256];
 
 const BG: u32 = 0x00_1C_2A_5C;
 const FG: u32 = 0x00_E8_E8_E8;
@@ -127,10 +127,10 @@ struct Dialog {
 
 impl Dialog {
     fn open() -> Option<Dialog> {
-        let mut win = match Window::new("PC-5x86", W, H, WindowOptions::default()) {
+        let mut win = match Window::new("PC-MMX", W, H, WindowOptions::default()) {
             Ok(w) => w,
             Err(e) => {
-                eprintln!("pc5x86: cannot open window: {e}");
+                eprintln!("pcmmx: cannot open window: {e}");
                 return None;
             }
         };
@@ -200,7 +200,7 @@ const LIST_TOP: usize = 4;
 const LIST_ROWS: usize = 8;
 
 fn choose(d: &mut Dialog, note: Option<String>) -> Chosen {
-    d.win.set_title("PC-5x86 · Choose a PC");
+    d.win.set_title("PC-MMX · Choose a PC");
     let mut pcs = profile::list();
     let last = profile::current();
     let is_last = |p: &profile::Pc| last.as_ref().is_some_and(|l| profile::same_folder(l, &p.dir));
@@ -271,7 +271,7 @@ fn choose(d: &mut Dialog, note: Option<String>) -> Chosen {
 
         sc.px.fill(BG);
         sc.fill(0, 0, W, 64, 0x00_10_18_40);
-        sc.text(2, 0, "PC-5x86 · Choose a PC", HI);
+        sc.text(2, 0, "PC-MMX · Choose a PC", HI);
         sc.text(2, 2, "Open one of your PCs, or make a new one.", FG);
         sc.fill(2 * 16 - 8, LIST_TOP * 32 - 6, 56 * 16 + 16, LIST_ROWS * 32 + 12, FIELD);
         for (row, p) in pcs.iter().enumerate().skip(top).take(LIST_ROWS) {
@@ -315,14 +315,14 @@ fn choose(d: &mut Dialog, note: Option<String>) -> Chosen {
 /// names: then the page names that PC (renaming its folder) instead.
 /// `back`: Esc goes back to the list of PCs.
 fn new_pc(d: &mut Dialog, existing: Option<PathBuf>, back: bool) -> Made {
-    d.win.set_title(if existing.is_some() { "PC-5x86 · Name your PC" } else { "PC-5x86 · Set up a new PC" });
+    d.win.set_title(if existing.is_some() { "PC-MMX · Name your PC" } else { "PC-MMX · Set up a new PC" });
     let mut cfg = match &existing {
         Some(d) => Config::load_or_create(&d.join(profile::SETTINGS)),
         None => Config::default(),
     };
     let mut name = match &existing {
-        Some(d) => d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "PC-5x86".into()),
-        None => "PC-5x86".to_string(),
+        Some(d) => d.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| "PC-MMX".into()),
+        None => "PC-MMX".to_string(),
     };
     let mut mem = MEMORY.iter().position(|&m| m == cfg.memory_mb).unwrap_or(2);
     let mut focus = Focus::Name;
@@ -400,7 +400,7 @@ fn new_pc(d: &mut Dialog, existing: Option<PathBuf>, back: bool) -> Made {
                         focus = Focus::Memory;
                         if (20..22).contains(&c) {
                             mem = mem.saturating_sub(1);
-                        } else if (28..31).contains(&c) {
+                        } else if (29..32).contains(&c) {
                             mem = (mem + 1).min(MEMORY.len() - 1);
                         }
                     }
@@ -432,14 +432,14 @@ fn new_pc(d: &mut Dialog, existing: Option<PathBuf>, back: bool) -> Made {
         // draw
         sc.px.fill(BG);
         sc.fill(0, 0, W, 64, 0x00_10_18_40);
-        sc.text(2, 0, if existing.is_some() { "PC-5x86 · Name your PC" } else { "PC-5x86 · Set up a new PC" }, HI);
+        sc.text(2, 0, if existing.is_some() { "PC-MMX · Name your PC" } else { "PC-MMX · Set up a new PC" }, HI);
         if let Some(dir) = &done {
             let n = cfg.name.clone();
             sc.text(2, 3, &format!("\"{n}\" is ready."), FG);
             sc.text(2, 5, "Its folder:", DIM);
             sc.text(4, 6, &short_path(dir, 54), FG);
             sc.text(2, 8, "Diskette images (.img)  floppies", DIM);
-            sc.text(2, 9, "CD images (.iso, .cue)  cdroms", DIM);
+            sc.text(2, 9, "CD images (.iso, .ccd)   cdroms", DIM);
             sc.text(2, 10, "Files for drive D:      HOST", DIM);
             sc.text(2, 12, &format!("Switch {} on now?", short_name(&n, 30)), FG);
             sc.fill(6 * 16, 15 * 32 - 4, 12 * 16, 40, 0x00_2E_7D_32);
@@ -455,7 +455,7 @@ fn new_pc(d: &mut Dialog, existing: Option<PathBuf>, back: bool) -> Made {
             sc.text(11, 4, &format!("{name}{cursor}"), FG);
             sc.text(2, 6, "Memory", if focus == Focus::Memory { HI } else { DIM });
             sc.text(10, 6, "640 KB +", DIM);
-            sc.text(20, 6, &format!("◄ {:>2} MB ►", MEMORY[mem]), if focus == Focus::Memory { HI } else { FG });
+            sc.text(20, 6, &format!("◄ {:>3} MB ►", MEMORY[mem]), if focus == Focus::Memory { HI } else { FG });
             let dir = profile::folder_for(&name);
             sc.text(2, 8, "Folder", DIM);
             sc.text(10, 8, &short_path(&dir, 48), FG);

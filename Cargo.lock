@@ -673,7 +673,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pc5x86"
+name = "pcmmx"
 version = "0.1.0"
 dependencies = [
  "cpal",

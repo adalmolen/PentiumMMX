@@ -1,4 +1,4 @@
-//! PC-5x86 emulator library.
+//! PC-MMX emulator library.
 pub mod bios;
 pub mod config;
 pub mod keymap;

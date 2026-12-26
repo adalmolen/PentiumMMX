@@ -2,8 +2,8 @@
 //! MOO format (decompressed) against the CPU core.
 //! usage: cputest [--verbose] [--max N] [--revoked FILE] FILE_OR_DIR...
 
-use pc5x86::bus::Bus;
-use pc5x86::cpu::*;
+use pcmmx::bus::Bus;
+use pcmmx::cpu::*;
 use std::collections::HashSet;
 
 #[derive(Clone, Default)]

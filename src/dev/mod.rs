@@ -1,4 +1,4 @@
-//! Emulated peripherals of the PC-5x86.
+//! Emulated peripherals of the PC-MMX.
 
 pub mod cdimage;
 pub mod cmos;

@@ -595,7 +595,8 @@ impl Cpu {
             return Ok(());
         }
         if self.v86() {
-            if self.iopl() < 3 {
+            let vme = self.iopl() < 3;
+            if vme && (self.cr4 & CR4_VME == 0 || o32) {
                 return Err(gp(0));
             }
             let ip = self.rd(bus, SS, sp, sz as u8)?;
@@ -604,9 +605,15 @@ impl Cpu {
             if ip > 0xFFFF {
                 return Err(gp(0));
             }
+            if vme {
+                self.vme_load_flags(fl)?;
+            }
             self.load_seg(bus, CS, cs)?;
             self.eip = ip;
             self.set_sp(wrap(sp.wrapping_add(3 * sz)));
+            if vme {
+                return Ok(());
+            }
             let m = if o32 { 0x0024_4FD5 | 0x200 } else { 0x4FD5 | 0x200 };
             self.set_flags_masked(fl, m & !IOPL);
             return Ok(());
@@ -636,7 +643,7 @@ impl Cpu {
             for (i, slot) in v.iter_mut().enumerate() {
                 *slot = self.rd32(bus, SS, wrap(sp.wrapping_add(12 + 4 * i as u32)))?;
             }
-            self.eflags = (fl & 0x0025_7FD5) | 2 | VM;
+            self.eflags = (fl & 0x003D_7FD5) | 2 | VM;
             let new_esp = v[0];
             let segs = [(SS, v[1]), (ES, v[2]), (DS, v[3]), (FS, v[4]), (GS, v[5])];
             self.cpl = 3;
@@ -681,6 +688,9 @@ impl Cpu {
         }
         if old_cpl == 0 {
             m |= IOPL;
+            if o32 {
+                m |= VIF | VIP;
+            }
         }
         if old_cpl <= iopl {
             m |= IF;
@@ -730,12 +740,53 @@ impl Cpu {
 
     // ------------------------------------------------------------ interrupts
     /// INT n / INT3 / INTO from software.
-    pub(crate) fn soft_int(&mut self, bus: &mut Bus, n: u8, _int3: bool) -> R<()> {
-        if self.v86() && self.iopl() < 3 {
-            return Err(gp(0));
+    pub(crate) fn soft_int(&mut self, bus: &mut Bus, n: u8, int3: bool) -> R<()> {
+        // INT3 and INTO always go through the IDT
+        if self.v86() && !int3 {
+            if self.cr4 & CR4_VME != 0 && !self.int_intercepted(bus, n)? {
+                self.cycles += 20;
+                return self.v86_int(bus, n);
+            }
+            if self.iopl() < 3 {
+                return Err(gp(0));
+            }
         }
         self.raise_int(bus, n, None, true)?;
         self.cycles += 20;
+        Ok(())
+    }
+
+    /// The software interrupt redirection bitmap of the TSS (the 32 bytes
+    /// below the I/O permission bitmap): does INT n go to the monitor?
+    fn int_intercepted(&mut self, bus: &mut Bus, n: u8) -> R<bool> {
+        if self.tr.ar & 0x08 == 0 || self.tr.limit < 0x67 {
+            return Ok(true);
+        }
+        let map = self.lin_read16(bus, self.tr.base.wrapping_add(0x66), false)? as u32;
+        let at = map.wrapping_sub(32).wrapping_add(n as u32 / 8);
+        if map < 32 || at > self.tr.limit {
+            return Ok(true);
+        }
+        let b = self.lin_read8(bus, self.tr.base.wrapping_add(at), false)?;
+        Ok(b >> (n & 7) & 1 != 0)
+    }
+
+    /// INT n handled inside the virtual-8086 task, through its own vector table.
+    fn v86_int(&mut self, bus: &mut Bus, n: u8) -> R<()> {
+        let virt = self.iopl() < 3;
+        let ip = self.lin_read16(bus, n as u32 * 4, true)?;
+        let cs = self.lin_read16(bus, n as u32 * 4 + 2, true)?;
+        let fl = if virt { self.vme_flags() } else { self.get_flags() };
+        let sp = self.sp().wrapping_sub(6) & 0xFFFF;
+        self.seg_check(SS, sp, 6, true)?;
+        let (ocs, oip) = (self.seg[CS].sel, self.eip as u16);
+        self.push16(bus, fl as u16)?;
+        self.push16(bus, ocs)?;
+        self.push16(bus, oip)?;
+        self.eflags &= !(TF | NT | if virt { VIF } else { IF });
+        self.set_sreg_real(CS, cs);
+        self.eip = ip as u32;
+        self.fetch_page = u32::MAX;
         Ok(())
     }
 
