@@ -394,7 +394,7 @@ mod tests {
         let (mut e, mut v) = engine();
         // from (1, 3) up to (5, 1), as the BeOS driver sets it up
         let step = (4 << 20) / 2;
-        for (r, x) in [(0xF4, 9), (0x100, 0x19E0_0121), (0x170, step), (0x174, (1 << 20) + step / 2), (0x178, 3), (0x16C, 1 << 16 | 5), (0x17C, 0x8000_0003)] {
+        for (r, x) in [(0xF4, 9), (0x100, 0x19E0_0121), (0x170, step), (0x174, (1 << 20) + step / 2), (0x178, 3), (0x16C, 1 << 16 | 5), (0x17C, 0x8000_0003u32 as i32)] {
             e.write(L + r, x as u32, &mut v);
         }
         let set: Vec<usize> = (0..VRAM_SIZE).filter(|&i| v[i] == 9).collect();

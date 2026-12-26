@@ -489,6 +489,20 @@ fn interactive(m: &mut Machine) {
                 m.mouse_relative(n(0), n(1), n(2) as u8);
                 run(m, 0.05);
             }
+            "point" => {
+                // move until the hardware cursor is at a place on the screen
+                let f: Vec<i32> = arg.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+                for _ in 0..400 {
+                    let (x, y) = m.bus.dev.vga.hw_cursor_pos();
+                    let step = |d: i32| (d / 3).clamp(-20, 20) as f64 + d.signum() as f64;
+                    let (dx, dy) = (f[0] - x, f[1] - y);
+                    if dx.abs() + dy.abs() <= 1 {
+                        break;
+                    }
+                    m.mouse_relative(step(dx), step(dy), f.get(2).copied().unwrap_or(0) as u8);
+                    run(m, 0.06);
+                }
+            }
             "cd" => result = m.insert_cd(path),
             "floppy" => result = m.insert_floppy(path),
             "eject" => m.eject_cd(),

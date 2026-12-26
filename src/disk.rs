@@ -143,6 +143,23 @@ impl Disk {
         Ok(())
     }
 
+    /// Create a hard disk image with one active BeOS partition that spans the
+    /// disk; the installer only has to initialise it.
+    pub fn create_partitioned(path: &Path, cylinders: u32, heads: u32, spt: u32) -> std::io::Result<()> {
+        let sectors = cylinders * heads * spt;
+        Disk::create_blank(path, sectors as u64 * 512)?;
+        let mut mbr = *include_bytes!("mbr.bin");
+        let e = &mut mbr[0x1BE..0x1CE];
+        let last = cylinders - 1;
+        e[0] = 0x80;
+        e[1..4].copy_from_slice(&[1, 1, 0]);
+        e[4] = 0xEB; // Be File System
+        e[5..8].copy_from_slice(&[heads as u8 - 1, spt as u8 | (last >> 2) as u8 & 0xC0, last as u8]);
+        e[8..12].copy_from_slice(&spt.to_le_bytes());
+        e[12..16].copy_from_slice(&(sectors - spt).to_le_bytes());
+        std::fs::OpenOptions::new().write(true).open(path)?.write_all(&mbr)
+    }
+
     pub fn sectors(&self) -> u32 {
         (self.size / 512) as u32
     }

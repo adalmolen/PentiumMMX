@@ -57,6 +57,7 @@ pub struct Devices {
     pub kbc: Kbc,
     pub cmos: Cmos,
     pub pci: Pci,
+    pub isapnp: crate::dev::isapnp::IsaPnp,
     pub vga: Vga,
     pub ide: [Channel; 2],
     pub fdc: Fdc,
@@ -119,6 +120,7 @@ impl Devices {
             kbc: Kbc::new(),
             cmos: Cmos::new(None),
             pci: Pci::new(),
+            isapnp: Default::default(),
             vga: Vga::new(),
             ide: [Channel::new(), Channel::new()],
             fdc: Fdc::new(),
@@ -183,6 +185,7 @@ impl Devices {
         self.pci.reset();
         self.pci_changed();
         self.elcr = [0; 2];
+        self.isapnp = Default::default();
         self.ne.reset();
         self.port61 = 0;
         self.port92 = 0;
@@ -641,6 +644,8 @@ pub fn io_read8(b: &mut Bus, port: u16) -> u8 {
             } else if let Some((ch, r)) = bm_register(b, port) {
                 sync(b);
                 b.dev.ide[ch].bus_master_read(r)
+            } else if b.dev.isapnp.decodes(port) {
+                b.dev.isapnp.read()
             } else {
                 0xFF
             }
@@ -746,6 +751,8 @@ pub fn io_write8(b: &mut Bus, port: u16, v: u8) {
             } else if let Some((ch, r)) = bm_register(b, port) {
                 sync(b);
                 b.dev.ide[ch].bus_master_write(r, v);
+            } else {
+                b.dev.isapnp.write(port, v);
             }
         }
     }
@@ -1043,9 +1050,9 @@ impl Machine {
     /// Open (or create empty) the hard disk image for C:.
     pub fn open_hdd(&mut self, path: &std::path::Path) -> std::io::Result<()> {
         let (c, h, s) = HDD_GEOMETRY;
-        let size = c as u64 * h as u64 * s as u64 * 512;
         if !path.exists() {
-            Disk::create_blank(path, size)?;
+            // as the BIOS shows it: a quarter of the cylinders, 64 heads
+            Disk::create_partitioned(path, c / 4, h * 4, s)?;
         }
         let disk = Disk::open(path, crate::disk::DiskKind::Hard, None)?;
         self.attach_hdd(disk);

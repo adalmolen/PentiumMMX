@@ -5,6 +5,7 @@ pub mod cmos;
 pub mod dma;
 pub mod fdc;
 pub mod ide;
+pub mod isapnp;
 pub mod kbc;
 pub mod ne2000;
 pub mod opl;

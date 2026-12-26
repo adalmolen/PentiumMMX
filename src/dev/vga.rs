@@ -1017,6 +1017,12 @@ impl Vga {
         }
     }
 
+    /// Position of the hardware cursor on the screen.
+    pub fn hw_cursor_pos(&self) -> (i32, i32) {
+        let c = &self.crtc;
+        ((c[0x46] as i32 & 7) << 8 | c[0x47] as i32, (c[0x48] as i32 & 7) << 8 | c[0x49] as i32)
+    }
+
     fn draw_hw_cursor(&self, f: &mut Frame) {
         let c = &self.crtc;
         let x = ((c[0x46] as i32 & 7) << 8 | c[0x47] as i32) - (c[0x4E] as i32 & 63);

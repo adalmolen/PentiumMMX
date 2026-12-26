@@ -78,6 +78,11 @@ impl Uart {
                     self.rx.push_back(v);
                 }
                 self.thre_pending = true;
+                // debug: what the guest sends, such as kernel messages
+                static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if *TRACE.get_or_init(|| std::env::var_os("PCMMX_TRACE_COM").is_some()) {
+                    eprint!("{}", v as char);
+                }
             }
             1 if self.lcr & 0x80 != 0 => self.dlm = v,
             1 => {
