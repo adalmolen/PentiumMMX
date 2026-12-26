@@ -1,4 +1,4 @@
-//! Video BIOS (INT 10h) for the S3 Trio64-class adapter: VGA modes,
+//! Video BIOS (INT 10h) for the S3 ViRGE-class adapter: VGA modes,
 //! text output, fonts, palette, and VESA BIOS Extensions 2.0.
 //!
 //! Modes are set by programming the registers from parameter tables, the
@@ -472,9 +472,9 @@ pub fn install_rom(v: &mut [u8]) {
     put(v, OFF_SAVE_PTR, &sp);
     // functionality table (INT 10h AH=1Bh)
     put(v, OFF_FUNC_TABLE, &[0xFF, 0xE0, 0x0F, 0, 0, 0, 0, 0x07, 0x02, 0x08, 0xE7, 0x0C, 0, 0, 0, 0]);
-    put(v, OFF_OEM, b"PC-MMX Trio SVGA\0");
+    put(v, OFF_OEM, b"PC-MMX SVGA\0");
     put(v, OFF_VENDOR, b"PC-MMX Project\0");
-    put(v, OFF_PRODUCT, b"Trio 64 compatible\0");
+    put(v, OFF_PRODUCT, b"ViRGE compatible\0");
     put(v, OFF_REV, b"1.07\0");
     let mut o = OFF_MODES;
     for m in VESA_MODES.iter() {

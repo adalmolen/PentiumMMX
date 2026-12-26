@@ -2,7 +2,7 @@
 //! main execution loop.
 //!
 //! Emulated time is derived from the CPU cycle counter: one cycle of the
-//! 133 MHz core is 7.5 ns. All timers (PIT, RTC, DSP sample rate, CD audio,
+//! 200 MHz core is 5 ns. All timers (PIT, RTC, DSP sample rate, CD audio,
 //! disk timing, video retrace) run on that clock, so Turbo, pause and
 //! headless `--fast` runs behave the same.
 

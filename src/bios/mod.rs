@@ -101,6 +101,8 @@ pub struct Bios {
     pub trace33: bool,
     pub quick_boot: bool,
     pub boot_override: Option<u8>,
+    /// Place in the boot order of the next device to try
+    pub boot_next: usize,
     /// text the frontend should show while the machine is off/booting
     pub messages: Vec<String>,
 }
@@ -282,6 +284,7 @@ impl Bios {
             trace33: std::env::var_os("PCMMX_TRACE_INT33").is_some(),
             quick_boot: false,
             boot_override: None,
+            boot_next: 0,
             messages: Vec::new(),
         }
     }

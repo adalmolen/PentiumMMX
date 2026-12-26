@@ -215,7 +215,7 @@ impl Opl3 {
                         // first tick after a start comes anywhere within
                         // 80 us. Detection code (the Windows 3.1 Ad Lib
                         // driver among it) loads FFh and waits a fixed loop
-                        // that is far shorter than 80 us on a 133 MHz CPU:
+                        // that is far shorter than 80 us on a 200 MHz CPU:
                         // let that single tick come early.
                         self.t1_cnt = if self.t1_val == 0xFF { 0.875 } else { 0.0 };
                     }

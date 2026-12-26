@@ -14,11 +14,11 @@ Fixes # (issue)
 
 ## Affected components
 
-- [ ] Processor (Am5x86 / FPU)
+- [ ] Processor (Pentium MMX / FPU)
 - [ ] BIOS, interrupts, CMOS
-- [ ] Video (S3 Trio64, VGA, VESA)
+- [ ] Video (S3 ViRGE, VGA, VESA)
 - [ ] Sound (Sound Blaster 16, OPL3, PC speaker, drive sounds)
-- [ ] Storage (diskette A:, hard disk C:, host folder D:, CD-ROM)
+- [ ] Storage (diskette A:, hard disk, shared folder, CD-ROM)
 - [ ] Network (NE2000, NAT)
 - [ ] Window, keyboard, mouse, set-up wizard
 
@@ -27,7 +27,7 @@ Fixes # (issue)
 - [ ] `cargo test --release --no-default-features` passes
 - [ ] `cargo build --release` succeeds
 - [ ] Tested on (macOS / Windows / Linux):
-- [ ] Tested in the emulator with (DOS or Windows version, program):
+- [ ] Tested in the emulator with (BeOS or other system, program):
 
 ## Checklist
 

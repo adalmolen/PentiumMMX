@@ -750,6 +750,13 @@ fn eltorito(b: &mut Bios, bus: &mut Bus) -> Option<(u16, Vec<u8>, u8)> {
 
 /// INT 19h: bootstrap loader following the boot order.
 pub fn int19(b: &mut Bios, c: &mut Cpu, bus: &mut Bus, _now: u64) {
+    b.boot_next = 0;
+    boot(b, c, bus);
+}
+
+/// Start from the first device that can boot, from place `boot_next` in the
+/// boot order; a boot sector that gives up (INT 18h) goes on with the next.
+pub fn boot(b: &mut Bios, c: &mut Cpu, bus: &mut Bus) {
     let order: &[u8] = match b.boot_override.unwrap_or(bus.dev.cmos.ram[crate::dev::cmos::OPT_BOOT]) {
         1 => &[1, 0, 2],
         2 => &[2, 1, 0],
@@ -759,7 +766,8 @@ pub fn int19(b: &mut Bios, c: &mut Cpu, bus: &mut Bus, _now: u64) {
         _ => &[0, 1, 2],
     };
     let mut found: Option<(u16, Vec<u8>, u8)> = None;
-    for &dev in order {
+    for &dev in order.iter().skip(b.boot_next) {
+        b.boot_next += 1;
         match dev {
             0 => {
                 if let Some(d) = bus.dev.floppy[0].as_mut() {

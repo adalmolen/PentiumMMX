@@ -1,5 +1,5 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-//! PC-MMX: a mid-1990s midi-tower PC with an AMD Am5x86-133.
+//! PC-MMX: a 1997 midi-tower PC with a Pentium MMX at 200 MHz, made to run BeOS.
 
 use pcmmx::*;
 
@@ -14,7 +14,7 @@ struct Args {
     hdd: Option<PathBuf>,
     host_dir: Option<PathBuf>,
     no_host: bool,
-    network: bool,
+    network: Option<bool>,
     memory: Option<u32>,
     setup: bool,
     pc: Option<String>,
@@ -34,21 +34,23 @@ struct Args {
 
 fn usage() -> ! {
     println!(
-        "PC-MMX emulator (AMD Am5x86-133, S3 Trio64, Sound Blaster 16)\n\n\
+        "PC-MMX emulator (Pentium MMX 200 MHz, S3 ViRGE, Sound Blaster 16)\n\n\
          usage: pcmmx [image] [options]\n\n\
          image                diskette (.img/.ima) or CD (.iso/.cue/.ccd) image\n\
          --floppy-a IMAGE     diskette image in drive A: (3.5\")\n\
          --cdrom IMAGE        CD-ROM image (.iso, .cue/.bin or .ccd/.img)\n\
-         --hdd IMAGE          hard disk image for C: (created when missing)\n\
-         --host-dir FOLDER    host folder offered as drive D:\n\
-         --no-host            do not offer a host folder\n\
+         --hdd IMAGE          hard disk image (created when missing)\n\
+         --host-dir FOLDER    host folder shared as a second hard disk\n\
+         --no-host            do not share a host folder\n\
          --network            network (NAT) on\n\
-         --memory MB          installed memory, 2 - 64 MB (default 8)\n\
+         --no-network         network off\n\
+         --memory MB          installed memory, 16 - 256 MB (default 64)\n\
          --new-pc             set up another PC (name, memory, folder)\n\
          --pc NAME            open this PC (name or folder) without asking\n\
          --config FILE        settings file (default ~/PCMMX/pcmmx.toml)\n\
          --boot a|c|cd        boot from this drive only\n\
          --headless           run without a window (testing)\n\
+         --interactive        run without a window, commands on stdin (testing)\n\
          --seconds N          headless: emulated seconds to run\n\
          --fast               headless: no authentic disk delays\n\
          --type AT:TEXT       headless: type TEXT at AT seconds (^ = Enter)\n\
@@ -70,7 +72,7 @@ fn parse_args() -> Args {
         hdd: None,
         host_dir: None,
         no_host: false,
-        network: false,
+        network: None,
         memory: None,
         setup: false,
         pc: None,
@@ -99,7 +101,8 @@ fn parse_args() -> Args {
             "--hdd" => a.hdd = Some(abs(val())),
             "--host-dir" => a.host_dir = Some(abs(val())),
             "--no-host" => a.no_host = true,
-            "--network" => a.network = true,
+            "--network" => a.network = Some(true),
+            "--no-network" => a.network = Some(false),
             "--memory" => a.memory = val().parse().ok(),
             "--new-pc" => a.setup = true,
             "--pc" => a.pc = Some(val()),
@@ -230,8 +233,8 @@ fn main() {
     if args.no_host {
         cfg.host_dir.clear();
     }
-    if args.network {
-        cfg.network = true;
+    if let Some(on) = args.network {
+        cfg.network = on;
     }
     if let Some(mb) = args.memory {
         cfg.memory_mb = mb.clamp(pcmmx::bus::RAM_MB_MIN, pcmmx::bus::RAM_MB_MAX);

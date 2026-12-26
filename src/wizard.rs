@@ -439,8 +439,8 @@ fn new_pc(d: &mut Dialog, existing: Option<PathBuf>, back: bool) -> Made {
             sc.text(2, 5, "Its folder:", DIM);
             sc.text(4, 6, &short_path(dir, 54), FG);
             sc.text(2, 8, "Diskette images (.img)  floppies", DIM);
-            sc.text(2, 9, "CD images (.iso, .ccd)   cdroms", DIM);
-            sc.text(2, 10, "Files for drive D:      HOST", DIM);
+            sc.text(2, 9, "CD images (.iso, .ccd)  cdroms", DIM);
+            sc.text(2, 10, "Shared folder           HOST", DIM);
             sc.text(2, 12, &format!("Switch {} on now?", short_name(&n, 30)), FG);
             sc.fill(6 * 16, 15 * 32 - 4, 12 * 16, 40, 0x00_2E_7D_32);
             sc.text(8, 15, "Start", FG);
@@ -459,8 +459,8 @@ fn new_pc(d: &mut Dialog, existing: Option<PathBuf>, back: bool) -> Made {
             let dir = profile::folder_for(&name);
             sc.text(2, 8, "Folder", DIM);
             sc.text(10, 8, &short_path(&dir, 48), FG);
-            sc.text(2, 10, "The folder holds the hard disk C:, the settings", DIM);
-            sc.text(2, 11, "and the folders floppies, cdroms and HOST (D:).", DIM);
+            sc.text(2, 10, "The folder holds the hard disk, the settings and", DIM);
+            sc.text(2, 11, "the folders floppies, cdroms and HOST (shared).", DIM);
             if let Some(e) = &error {
                 sc.text(2, 13, &short_name(&format!("Cannot do that: {e}"), 56), ERR);
             }

@@ -5,10 +5,9 @@ bugs, suggesting features, and improving the code or the documentation.
 
 ## Reporting bugs and suggesting features
 
-* Look in the [Issues](https://github.com/adalmolen/pcmmx/issues) tab first
+* Look in the [Issues](https://github.com/adalmolen/PentiumMMX/issues) tab first
   to see whether your bug or idea is already there. If not, open a new issue.
-* Say which computer and operating system you use, which DOS or Windows
-  version and program runs in the emulator, and what you did, expected and
+* Say which computer and operating system you use, which BeOS version and program runs in the emulator, and what you did, expected and
   saw. A screenshot and your `pcmmx.toml` help.
 * Do not attach disk images, CD images or other copyrighted software.
 
@@ -20,7 +19,7 @@ The `main` branch is protected: every change goes through a pull request.
 2. Clone your fork:
 
    ```bash
-   git clone https://github.com/<your-name>/pcmmx.git
+   git clone https://github.com/<your-name>/PentiumMMX.git
    ```
 
 3. Create a branch from `main` with a descriptive name:

@@ -363,7 +363,7 @@ fn draw_scene(bg: &mut [u32]) {
     cv.text8(TX + 248, TY + 330, "LOCK", rgb(0x6A, 0x66, 0x5C));
     // badge and louvres
     cv.text(TX + 96, TY + 482, "PC-MMX", rgb(0x4A, 0x55, 0x72), 2);
-    cv.text8(TX + 98, TY + 518, "AMD 5x86-133", rgb(0x6A, 0x66, 0x5C));
+    cv.text8(TX + 90, TY + 518, "PENTIUM MMX 200", rgb(0x6A, 0x66, 0x5C));
     for k in 0..11 {
         let y = TY + 540 + k * 9;
         cv.fill(Rect::new(TX + 40, y, 224, 4), rgb(0x9A, 0x95, 0x86));
@@ -837,8 +837,8 @@ impl Ui {
             Action::CdInsert => format!("CD-ROM: insert...               [{}]", short(&cdname, 14)),
             Action::CdEject => "CD-ROM: eject".into(),
             Action::Network => format!("Network (NAT)                   {}", on_off(m.bus.dev.network_on)),
-            Action::SyncHost => "Write host folder (D:) now".into(),
-            Action::Turbo => format!("Turbo (133 MHz / 25 MHz)        {}", on_off(m.turbo)),
+            Action::SyncHost => "Write host folder now".into(),
+            Action::Turbo => format!("Turbo (200 MHz / 40 MHz)        {}", on_off(m.turbo)),
             Action::Unlimited => format!("Unlimited speed                 {}", on_off(self.cfg.unlimited_speed)),
             Action::Crt => format!("CRT look                        {}", on_off(self.cfg.crt_effect)),
             Action::Sounds => format!("Drive and fan sounds            {}", on_off(self.fx().enabled)),
@@ -905,13 +905,13 @@ impl Ui {
             }
             Action::SyncHost => {
                 m.sync_host();
-                self.message("Host folder D: written");
+                self.message("Host folder written");
             }
             Action::Turbo => {
                 let on = !m.turbo;
                 m.set_turbo(on);
                 self.cfg.turbo = on;
-                self.message(if on { "Turbo on: 133 MHz" } else { "Turbo off: about 25 MHz" });
+                self.message(if on { "Turbo on: 200 MHz" } else { "Turbo off: about 40 MHz" });
             }
             Action::Unlimited => {
                 self.cfg.unlimited_speed = !self.cfg.unlimited_speed;
@@ -1152,7 +1152,7 @@ fn draw_soft_cursor(m: &Machine, f: &mut Frame) {
 // ----------------------------------------------------------------- main loop
 pub fn run(mut m: Machine, cfg: Config, cfg_path: PathBuf, base: PathBuf) {
     let scale = if cfg.window_scale >= 1.9 { Scale::X2 } else { Scale::X1 };
-    let title = format!("{}  -  AMD 5x86-133, {} MB, S3 Trio64, Sound Blaster 16  ·  F12 = menu", cfg.name, m.bus.ram.len() >> 20);
+    let title = format!("{}  -  Pentium MMX 200, {} MB, S3 ViRGE, Sound Blaster 16  ·  F12 = menu", cfg.name, m.bus.ram.len() >> 20);
     let mut win = match Window::new(
         &title,
         W,
@@ -1210,7 +1210,7 @@ pub fn run(mut m: Machine, cfg: Config, cfg_path: PathBuf, base: PathBuf) {
         geom_changed: Instant::now(),
     };
     let mut last = Instant::now();
-    let mut lamps = Lamps { power: true, turbo: m.turbo, hdd: false, fd: false, fd_disk: false, cd: false, tray: 0.0, cd_disc: false, monitor: 1, mhz: 133 };
+    let mut lamps = Lamps { power: true, turbo: m.turbo, hdd: false, fd: false, fd_disk: false, cd: false, tray: 0.0, cd_disc: false, monitor: 1, mhz: 200 };
     let mut last_fx_hdd = 0u32;
     let mut last_fx_cd = 0u32;
 
@@ -1457,7 +1457,7 @@ pub fn run(mut m: Machine, cfg: Config, cfg_path: PathBuf, base: PathBuf) {
         let monitor_state;
         lamps.power = ui.powered;
         lamps.turbo = m.turbo;
-        lamps.mhz = if m.turbo { 133 } else { 25 };
+        lamps.mhz = if m.turbo { 200 } else { 40 };
         lamps.hdd = ui.powered && emu_now < m.bus.dev.fx.hdd_led;
         lamps.fd = ui.powered && (m.bus.dev.fx.floppy_motor || emu_now < m.bus.dev.fx.floppy_led);
         lamps.fd_disk = m.bus.dev.floppy[0].is_some();

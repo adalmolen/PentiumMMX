@@ -15,7 +15,7 @@ const MAX_LOAD: f32 = 0.88;
 const STEP_NS: u64 = 500_000;
 
 /// Keeps emulated time equal to real time on a host that is too slow for a
-/// busy 133 MHz CPU: the CPU gets a little slower instead, so that timers,
+/// busy 200 MHz CPU: the CPU gets a little slower instead, so that timers,
 /// music and digital sound go on without gaps.
 #[derive(Default)]
 pub struct Governor {

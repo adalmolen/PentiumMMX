@@ -189,7 +189,7 @@ fn header(b: &mut Bios, c: &Cpu, bus: &mut Bus) {
         "▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄",
         "█  ▄▀▀▄ ▄▀▀  ▄▀▀▄ █",
         "█  █▀▀  █    ▀▄▄▀ █",
-        "█  ▀     ▀▀  5x86 █",
+        "█  ▀     ▀▀   MMX █",
         "▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀▀",
     ];
     for (i, l) in logo.iter().enumerate() {
@@ -275,12 +275,12 @@ fn summary(b: &mut Bios, c: &Cpu, bus: &mut Bus) {
         text(b, c, bus, 18 + i as u32, 0, &l, ATTR);
     }
     let row = 18 + devs.len() as u32;
-    let mut r = row + 1;
+    let mut r = row;
     for msg in std::mem::take(&mut b.messages) {
         text(b, c, bus, r, 0, &msg, 0x0E);
         r += 1;
     }
-    video::goto(c, bus, r + 1, 0);
+    video::goto(c, bus, (r + 1).min(24), 0);
 }
 
 // ------------------------------------------------------------ setup
@@ -590,7 +590,7 @@ pub fn service(m: &mut Machine) {
 pub fn no_boot_device(b: &mut Bios, c: &mut Cpu, bus: &mut Bus) {
     if !b.post.no_boot_wait {
         b.post.no_boot_wait = true;
-        video::print(b, c, bus, "\r\nNo boot device available.\r\nInsert a system diskette and press any key\r\n", ATTR);
+        video::print(b, c, bus, "\r\nNo boot device available.\r\nInsert a system CD or diskette and press any key\r\n", ATTR);
         let start = bda16(c, bus, 0x80);
         set_bda16(c, bus, 0x1A, start);
         set_bda16(c, bus, 0x1C, start);
@@ -605,19 +605,8 @@ pub fn no_boot_device(b: &mut Bios, c: &mut Cpu, bus: &mut Bus) {
     b.wait(c, n, None);
 }
 
-/// INT 18h: boot failure (called by a boot sector that cannot boot).
+/// INT 18h: boot failure (called by a boot sector that cannot boot): try the
+/// next device of the boot order.
 pub fn int18(b: &mut Bios, c: &mut Cpu, bus: &mut Bus, _now: u64) {
-    if !b.post.no_boot_wait {
-        b.post.no_boot_wait = true;
-        video::print(b, c, bus, "\r\nNo boot device available.\r\nInsert a system diskette and press any key\r\n", ATTR);
-        let start = bda16(c, bus, 0x80);
-        set_bda16(c, bus, 0x1A, start);
-        set_bda16(c, bus, 0x1C, start);
-    }
-    if take_key(c, bus).is_some() {
-        b.post.no_boot_wait = false;
-        disk::int19(b, c, bus, 0);
-        return;
-    }
-    b.wait(c, 0x18, None);
+    disk::boot(b, c, bus);
 }

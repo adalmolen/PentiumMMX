@@ -42,7 +42,7 @@ pub fn current() -> Option<PathBuf> {
             return Some(p);
         }
     }
-    // the folder used before PCs had names
+    // the folder used without a name (PCMMX_HOME, --config)
     let legacy = home().join("PCMMX");
     legacy.join(SETTINGS).is_file().then_some(legacy)
 }

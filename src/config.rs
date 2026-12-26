@@ -30,7 +30,7 @@ pub struct Config {
     pub authentic_disk_speed: bool,
     /// Installed memory in MB (16 - 256).
     pub memory_mb: u32,
-    /// 133 MHz (on) or about 25 MHz 486 speed (off).
+    /// 200 MHz (on) or about 40 MHz (off).
     pub turbo: bool,
     /// Run the CPU as fast as the host can.
     pub unlimited_speed: bool,
@@ -56,7 +56,7 @@ impl Default for Config {
             cdrom: String::new(),
             host_dir: "HOST".into(),
             host_write_back: true,
-            network: false,
+            network: true,
             port_forward: Vec::new(),
             mac_address: "52:54:00:12:34:56".into(),
             authentic_disk_speed: true,

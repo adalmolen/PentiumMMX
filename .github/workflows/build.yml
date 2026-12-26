@@ -123,7 +123,7 @@ jobs:
         run: |
           gh release delete latest --yes --cleanup-tag || true
           cat > notes.md <<'NOTES'
-          PC-MMX emulator (AMD Am5x86-133 mid-90s PC), ready to run:
+          PC-MMX emulator (1997 Pentium MMX PC for BeOS), ready to run:
 
           - **macOS** (Apple Silicon and Intel, macOS 11+): `pcmmx-macos-universal.zip`
           - **Windows** (10/11, 64-bit): `pcmmx-windows-x64.zip`

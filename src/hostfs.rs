@@ -5,6 +5,7 @@
 //! DOS writes to it, the changes are written back to the host folder: new and
 //! changed files are written, files deleted in DOS are deleted on the host
 //! (only files that were unchanged on the host since they were read).
+//! Names that do not fit 8.3 get long file name entries (VFAT) as well.
 
 use crate::disk::{Disk, DiskKind, Sparse};
 use std::collections::{HashMap, HashSet};
@@ -45,12 +46,96 @@ pub struct HostFs {
 
 struct Entry {
     name83: [u8; 11],
+    /// the name on the host when 8.3 cannot hold it exactly
+    long: Option<Vec<u16>>,
     host: PathBuf,
     is_dir: bool,
     size: u32,
     mtime: SystemTime,
     children: Vec<Entry>,
     cluster: u32,
+}
+
+impl Entry {
+    /// Directory entries this file takes.
+    fn slots(&self) -> u32 {
+        1 + self.long.as_ref().map_or(0, |l| l.len().div_ceil(13)) as u32
+    }
+}
+
+/// Byte offsets of the 13 characters in a long name entry.
+const LFN_CHARS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
+
+/// The long name for a file whose 8.3 name is `n`, if it needs one.
+fn long_name(name: &str, n: &[u8; 11]) -> Option<Vec<u16>> {
+    let u: Vec<u16> = name.encode_utf16().collect();
+    let ok = !name.chars().any(|c| c < ' ' || "\"*/:<>?\\|".contains(c));
+    (ok && u.len() <= 255 && name != name83_to_string(n)).then_some(u)
+}
+
+fn lfn_checksum(n: &[u8]) -> u8 {
+    n[..11].iter().fold(0u8, |s, b| s.rotate_right(1).wrapping_add(*b))
+}
+
+/// Long name entries, in the order in which they are on the disk.
+fn lfn_entries(long: &[u16], n: &[u8; 11]) -> Vec<[u8; 32]> {
+    let count = long.len().div_ceil(13);
+    (0..count)
+        .rev()
+        .map(|i| {
+            let mut e = [0u8; 32];
+            e[0] = (i + 1) as u8 | if i + 1 == count { 0x40 } else { 0 };
+            e[11] = 0x0F;
+            e[13] = lfn_checksum(n);
+            for (k, at) in LFN_CHARS.iter().enumerate() {
+                let c = match i * 13 + k {
+                    p if p < long.len() => long[p],
+                    p if p == long.len() => 0,
+                    _ => 0xFFFF,
+                };
+                e[*at..at + 2].copy_from_slice(&c.to_le_bytes());
+            }
+            e
+        })
+        .collect()
+}
+
+/// Collects the long name entries in front of an ordinary entry.
+#[derive(Default)]
+struct LfnReader {
+    chars: Vec<u16>,
+    next: u8,
+    sum: u8,
+}
+
+impl LfnReader {
+    fn add(&mut self, e: &[u8]) {
+        let n = e[0] & 0x3F;
+        if e[0] & 0x40 != 0 {
+            *self = LfnReader { chars: Vec::new(), next: n, sum: e[13] };
+        }
+        if n == 0 || n != self.next || e[13] != self.sum {
+            *self = LfnReader::default();
+            return;
+        }
+        let part = LFN_CHARS.map(|at| u16::from_le_bytes([e[at], e[at + 1]]));
+        self.chars.splice(0..0, part);
+        self.next -= 1;
+    }
+
+    /// The name for the ordinary entry `e`, if it is complete and usable on
+    /// the host.
+    fn take(&mut self, e: &[u8]) -> Option<String> {
+        let r = std::mem::take(self);
+        if r.chars.is_empty() || r.next != 0 || r.sum != lfn_checksum(e) {
+            return None;
+        }
+        let end = r.chars.iter().position(|c| *c == 0).unwrap_or(r.chars.len());
+        let s = String::from_utf16(&r.chars[..end]).ok()?;
+        let s = s.trim_end_matches([' ', '.']);
+        let bad = s.is_empty() || s.chars().any(|c| c < ' ' || "\"*/:<>?\\|".contains(c));
+        (!bad).then(|| s.to_string())
+    }
 }
 
 fn dos_time(t: SystemTime) -> (u16, u16) {
@@ -224,13 +309,15 @@ impl HostFs {
             let host = it.path();
             if md.is_dir() {
                 let children = Self::scan(&host, skipped, depth + 1)?;
-                out.push(Entry { name83: make_83(&name, &mut used), host, is_dir: true, size: 0, mtime: md.modified().unwrap_or(SystemTime::now()), children, cluster: 0 });
+                let name83 = make_83(&name, &mut used);
+                out.push(Entry { long: long_name(&name, &name83), name83, host, is_dir: true, size: 0, mtime: md.modified().unwrap_or(SystemTime::now()), children, cluster: 0 });
             } else if md.is_file() {
                 if md.len() > u32::MAX as u64 / 2 {
                     skipped.push(name);
                     continue;
                 }
-                out.push(Entry { name83: make_83(&name, &mut used), host, is_dir: false, size: md.len() as u32, mtime: md.modified().unwrap_or(SystemTime::now()), children: Vec::new(), cluster: 0 });
+                let name83 = make_83(&name, &mut used);
+                out.push(Entry { long: long_name(&name, &name83), name83, host, is_dir: false, size: md.len() as u32, mtime: md.modified().unwrap_or(SystemTime::now()), children: Vec::new(), cluster: 0 });
             }
         }
         Ok(out)
@@ -254,7 +341,7 @@ impl HostFs {
         let mut i = 0;
         while i < list.len() {
             let e = &mut list[i];
-            let need = if e.is_dir { ((e.children.len() as u32 + 2) * 32).div_ceil(csize).max(1) } else { e.size.div_ceil(csize) };
+            let need = if e.is_dir { Self::dir_clusters(&e.children, csize) } else { e.size.div_ceil(csize) };
             if *next + need > max + 1 {
                 skipped.push(e.host.to_string_lossy().to_string());
                 list.remove(i);
@@ -269,6 +356,10 @@ impl HostFs {
             }
             i += 1;
         }
+    }
+
+    fn dir_clusters(children: &[Entry], csize: u32) -> u32 {
+        ((children.iter().map(Entry::slots).sum::<u32>() + 2) * 32).div_ceil(csize).max(1)
     }
 
     fn write_mbr(&self, img: &mut Sparse, cyls: u32, bh: u32) {
@@ -304,7 +395,7 @@ impl HostFs {
         b[0] = 0xEB;
         b[1] = 0x3C;
         b[2] = 0x90;
-        b[3..11].copy_from_slice(b"PCMMXHD");
+        b[3..11].copy_from_slice(b"PCMMXHD ");
         b[11..13].copy_from_slice(&512u16.to_le_bytes());
         b[13] = self.spc as u8;
         b[14..16].copy_from_slice(&(self.reserved as u16).to_le_bytes());
@@ -368,16 +459,20 @@ impl HostFs {
         }
         self.dirs.insert(dos_dir.to_string(), host_dir);
         for e in list {
-            if dir_cluster == 0 && slot >= self.root_entries as usize {
+            if dir_cluster == 0 && slot + e.slots() as usize > self.root_entries as usize {
                 self.skipped.push(e.host.to_string_lossy().to_string());
                 continue;
+            }
+            for l in e.long.iter().flat_map(|l| lfn_entries(l, &e.name83)) {
+                img.write((dir_off + slot * 32) as u64, &l);
+                slot += 1;
             }
             let eo = dir_off + slot * 32;
             let name = name83_to_string(&e.name83);
             let dos_path = if dos_dir.is_empty() { name.clone() } else { format!("{}\\{}", dos_dir, name) };
             if e.is_dir {
                 put(img, eo, &e.name83, 0x10, e.cluster, 0, e.mtime);
-                let n = ((e.children.len() as u32 + 2) * 32).div_ceil(csize as u32).max(1);
+                let n = Self::dir_clusters(&e.children, csize as u32);
                 Self::chain(fat, e.cluster, n);
                 // dot entries
                 let d = self.cluster_lba(e.cluster) as usize * 512;
@@ -445,7 +540,8 @@ impl HostFs {
         out
     }
 
-    fn walk(&self, disk: &mut Disk, fat: &[u16], dir_cluster: u32, prefix: &str, files: &mut Vec<(String, u32, u32)>, dirs: &mut Vec<String>, depth: u32) {
+    #[allow(clippy::too_many_arguments)]
+    fn walk(&self, disk: &mut Disk, fat: &[u16], dir_cluster: u32, prefix: &str, files: &mut Vec<(String, u32, u32)>, dirs: &mut Vec<String>, long: &mut HashMap<String, String>, depth: u32) {
         if depth > 32 {
             return;
         }
@@ -456,11 +552,17 @@ impl HostFs {
         } else {
             self.read_chain(disk, fat, dir_cluster, None)
         };
+        let mut lfn = LfnReader::default();
         for e in raw.chunks(32) {
             if e[0] == 0 {
                 break;
             }
-            if e[0] == 0xE5 || e[0] == b'.' || e[11] & 0x08 != 0 || e[11] == 0x0F {
+            if e[0] != 0xE5 && e[11] == 0x0F {
+                lfn.add(e);
+                continue;
+            }
+            let long_name = lfn.take(e);
+            if e[0] == 0xE5 || e[0] == b'.' || e[11] & 0x08 != 0 {
                 continue;
             }
             let mut n = [0u8; 11];
@@ -473,12 +575,15 @@ impl HostFs {
                 continue;
             }
             let path = if prefix.is_empty() { name } else { format!("{}\\{}", prefix, name) };
+            if let Some(l) = long_name {
+                long.insert(path.clone(), l);
+            }
             let cl = u16::from_le_bytes([e[26], e[27]]) as u32;
             let size = u32::from_le_bytes([e[28], e[29], e[30], e[31]]);
             if e[11] & 0x10 != 0 {
                 dirs.push(path.clone());
                 if cl >= 2 {
-                    self.walk(disk, fat, cl, &path, files, dirs, depth + 1);
+                    self.walk(disk, fat, cl, &path, files, dirs, long, depth + 1);
                 }
             } else {
                 files.push((path, cl, size));
@@ -486,7 +591,7 @@ impl HostFs {
         }
     }
 
-    fn host_path_for(&self, dos: &str) -> PathBuf {
+    fn host_path_for(&self, dos: &str, long: &HashMap<String, String>) -> PathBuf {
         // parent directory mapping keeps the original host names
         let (parent, name) = match dos.rfind('\\') {
             Some(i) => (&dos[..i], &dos[i + 1..]),
@@ -499,7 +604,24 @@ impl HostFs {
             }
             p
         });
-        base.join(name)
+        base.join(long.get(dos).map_or(name, |l| l.as_str()))
+    }
+
+    /// A file or folder was renamed, but kept its 8.3 name.
+    fn follow_rename(&mut self, old: PathBuf, name: &str) {
+        let new = old.with_file_name(name);
+        // on a Mac or Windows the same name in other capitals exists already
+        let same = old.file_name().is_some_and(|o| o.to_string_lossy().to_lowercase() == name.to_lowercase());
+        if new == old || (new.exists() && !same) || std::fs::rename(&old, &new).is_err() {
+            return;
+        }
+        self.log.push(format!("rename {} {}", old.display(), new.display()));
+        let hosts = self.dirs.values_mut().chain(self.files.values_mut().map(|k| &mut k.host));
+        for h in hosts {
+            if let Ok(rest) = h.strip_prefix(&old) {
+                *h = if rest.as_os_str().is_empty() { new.clone() } else { new.join(rest) };
+            }
+        }
     }
 
     /// Write changes made by DOS back to the host folder.
@@ -515,11 +637,18 @@ impl HostFs {
         let fat = self.read_fat(disk);
         let mut files = Vec::new();
         let mut dirs = Vec::new();
-        self.walk(disk, &fat, 0, "", &mut files, &mut dirs, 0);
+        let mut long = HashMap::new();
+        self.walk(disk, &fat, 0, "", &mut files, &mut dirs, &mut long, 0);
+        for path in dirs.iter().chain(files.iter().map(|f| &f.0)) {
+            let host = self.dirs.get(path).or_else(|| self.files.get(path).map(|k| &k.host));
+            if let (Some(host), Some(l)) = (host.cloned(), long.get(path)) {
+                self.follow_rename(host, l);
+            }
+        }
         // directories first (in order, parents before children)
         for d in &dirs {
             if !self.dirs.contains_key(d) {
-                let hp = self.host_path_for(d);
+                let hp = self.host_path_for(d, &long);
                 if std::fs::create_dir_all(&hp).is_ok() {
                     self.log.push(format!("mkdir {}", hp.display()));
                     self.dirs.insert(d.clone(), hp);
@@ -538,7 +667,7 @@ impl HostFs {
             match known {
                 Some(k) if k.hash == h && k.size == *size => {}
                 _ => {
-                    let host = known.map(|k| k.host).unwrap_or_else(|| self.host_path_for(path));
+                    let host = known.map(|k| k.host).unwrap_or_else(|| self.host_path_for(path, &long));
                     if std::fs::write(&host, &data).is_ok() {
                         self.log.push(format!("write {}", host.display()));
                         let md = std::fs::metadata(&host).ok();
@@ -579,4 +708,59 @@ fn hash_bytes(d: &[u8]) -> u64 {
     let mut h = DefaultHasher::new();
     d.hash(&mut h);
     h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn long_names() {
+        let root = std::env::temp_dir().join(format!("pcmmx-hostfs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("My BeOS folder")).unwrap();
+        std::fs::write(root.join("My BeOS folder/a rather long file name.txt"), "one").unwrap();
+        std::fs::write(root.join("readme.txt"), "two").unwrap();
+        std::fs::write(root.join("PLAIN.TXT"), "three").unwrap();
+        let (mut disk, mut fs) = HostFs::build(&root, true).unwrap();
+        let fat = fs.read_fat(&mut disk);
+        let (mut files, mut dirs, mut long) = (Vec::new(), Vec::new(), HashMap::new());
+        fs.walk(&mut disk, &fat, 0, "", &mut files, &mut dirs, &mut long, 0);
+        assert_eq!(dirs, ["MYBEOS~1"]);
+        assert_eq!(long["MYBEOS~1"], "My BeOS folder");
+        assert_eq!(long["MYBEOS~1\\ARATHE~1.TXT"], "a rather long file name.txt");
+        assert_eq!(long["README.TXT"], "readme.txt");
+        assert!(!long.contains_key("PLAIN.TXT"));
+
+        // the PC renames PLAIN.TXT to a long name with the same 8.3 name and
+        // makes a new file
+        let at = PART_LBA + fs.reserved + 2 * fs.fat_sectors;
+        let mut dir = vec![0u8; 512];
+        disk.read(at, &mut dir);
+        let mut out = dir[..32].to_vec();
+        let add = |out: &mut Vec<u8>, name: &str, e: &[u8]| {
+            let n: [u8; 11] = e[..11].try_into().unwrap();
+            let l: Vec<u16> = name.encode_utf16().collect();
+            out.extend(lfn_entries(&l, &n).concat());
+            out.extend(e);
+        };
+        for e in dir.chunks(32).filter(|e| e[0] != 0 && e[11] != 0x0F).skip(1) {
+            match &e[..11] {
+                b"PLAIN   TXT" => add(&mut out, "Plain.txt", e),
+                b"MYBEOS~1   " => add(&mut out, "Renamed folder", e),
+                _ => add(&mut out, "readme.txt", e),
+            }
+        }
+        let mut new = [0u8; 32];
+        new[..12].copy_from_slice(b"NEWFIL~1    ");
+        add(&mut out, "New file, exactly 26 chars", &new);
+        out.resize(512, 0);
+        disk.write(at, &out);
+        fs.sync(&mut disk);
+        let mut names: Vec<_> = std::fs::read_dir(&root).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        names.sort();
+        assert_eq!(names, ["New file, exactly 26 chars", "Plain.txt", "Renamed folder", "readme.txt"]);
+        assert_eq!(std::fs::read_to_string(root.join("Renamed folder/a rather long file name.txt")).unwrap(), "one");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }
